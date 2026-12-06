@@ -1,3 +1,6 @@
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import test from "node:test";
@@ -55,6 +58,11 @@ test("Серверный Codex HTTP повторяет provider.quota на ре�
     },
   });
   t.after(() => loader.deregister());
+  const dir = mkdtempSync(join(tmpdir(),"fallback-config-"));
+  mkdirSync(join(dir,"opencode"));
+  writeFileSync(join(dir,"opencode","opencode.json"),JSON.stringify({plugins:[{package:"opencode-subscription-fallback"}]}));
+  const previous=process.env.XDG_CONFIG_HOME; process.env.XDG_CONFIG_HOME=dir;
+  t.after(()=>{if(previous===undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME=previous;});
   const { default: plugin } = await import("../dist/index.js");
   let now = Date.now();
   t.mock.method(Date, "now", () => now);

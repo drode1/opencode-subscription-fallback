@@ -1,8 +1,8 @@
 export type SubscriptionProvider = "codex" | "go";
 
 export interface PriorityStorage {
-  read(key: string): Promise<unknown>;
-  write(key: string, value: readonly string[]): Promise<void>;
+  read(key: string, provider: SubscriptionProvider): Promise<unknown>;
+  write(key: string, value: readonly string[], provider: SubscriptionProvider): Promise<void>;
 }
 
 export interface PrioritySettings {
@@ -69,12 +69,12 @@ function validateOrder(value: unknown): string[] {
 export function createPrioritySettings(storage: PriorityStorage): PrioritySettings {
   return {
     async get(provider) {
-      const saved = await storage.read(storageKey(provider));
+      const saved = await storage.read(storageKey(provider), provider);
       return saved === undefined ? [] : validateOrder(saved);
     },
     async save(provider, order) {
       const key = storageKey(provider);
-      await storage.write(key, validateOrder(order));
+      await storage.write(key, validateOrder(order), provider);
     },
   };
 }

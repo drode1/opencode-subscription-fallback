@@ -1,5 +1,5 @@
 id = "subscription-fallback"
 name = "Subscription Fallback"
-version = "0.3.0"
+version = "0.4.0"
 contract = "1.15"
 description = "Приоритет подписок Codex и OpenCode Go"

@@ -119,15 +119,22 @@ export async function accountDirectory(integrations: Integrations, provider: Sub
   return { byEmail, migrationLabels };
 }
 
-function codexAccount(credential: Extract<Credential, { type: "oauth" }>): string | undefined {
-  let id = credential.metadata?.accountId ?? credential.metadata?.accountID;
+function authClaims(credential: Extract<Credential, { type: "oauth" }>): Record<string,unknown> {
   try {
     const payload = credential.access.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
-    id = JSON.parse(atob(payload))["https://api.openai.com/auth"]?.chatgpt_account_id ?? id;
-  } catch {
-    // Older OpenCode credentials can carry the workspace ID only in metadata.
-  }
+    return JSON.parse(atob(payload))["https://api.openai.com/auth"] ?? {};
+  } catch { return {}; }
+}
+
+function codexAccount(credential: Extract<Credential, { type: "oauth" }>): string | undefined {
+  const id = authClaims(credential).chatgpt_account_id ?? credential.metadata?.accountId ?? credential.metadata?.accountID;
   return typeof id === "string" && /^[a-zA-Z0-9_-]+$/.test(id) ? id : undefined;
+}
+
+export function codexPlan(credential: Credential | undefined) {
+  if (credential?.type !== "oauth") return;
+  const name = authClaims(credential).chatgpt_plan_type ?? credential.metadata?.planType ?? credential.metadata?.plan_type;
+  return typeof name === "string" && /^[a-z][a-z0-9 -]{0,31}$/i.test(name) ? name : undefined;
 }
 
 function retryDelay(response: Response, now: number): number {
