@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import test from "node:test";
 import { createPrioritySettings, migrateLegacyOrder } from "../dist/settings.js";
 import { accountDirectory, createSubscriptionRouter } from "../dist/subscription-fallback.js";
@@ -45,6 +46,77 @@ async function fixture(oauth = (credential) => credential) {
   };
   return createSubscriptionRouter(settings, integrations);
 }
+
+test("Серверный Codex HTTP повторяет provider.quota на резерве до сброса квоты", async (t) => {
+  const loader = registerHooks({
+    resolve(name, context, next) {
+      if (name !== "@opencode/plugin/rpc") return next(name, context);
+      return { shortCircuit: true, url: "data:text/javascript,export const Rpc = { define: x => x }" };
+    },
+  });
+  t.after(() => loader.deregister());
+  const { default: plugin } = await import("../dist/index.js");
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const order = ["chatgpt@example.invalid", "gpt20@example.invalid"];
+  const accounts = order.map(label => ({ type: "credential", label, id: label.split("@")[0] }));
+  const hooks = new Map();
+  const dispose = await plugin.setup({
+    options: { enabledProviders: ["codex"] },
+    storage: { async get(key) { return key === "subscription-fallback.priority.codex.v1" ? [...order] : undefined; } },
+    integration: {
+      async get() { return { data: { connections: [...accounts].reverse() } }; },
+      connection: { async resolve({ id }) {
+        return { type: "oauth", methodID: "chatgpt-headless", access: `token-${id}`,
+          expires: now + 60000, metadata: { accountId: id } };
+      } },
+    },
+    session: { async hook(name, handler, { providerID }) { if (providerID === "openai") hooks.set(name, handler); } },
+    rpc: { async register() {} },
+    event: { async *subscribe() {} },
+  });
+  t.after(dispose);
+  const request = async (account) => {
+    const input = { ...event("https://chatgpt.com/backend-api/codex/responses", "openai"),
+      sessionID: "headless", agent: "build", model: { providerID: "openai", id: "gpt-6.2-sol", variant: "high" } };
+    await hooks.get("http.request")(input);
+    assert.equal(input.request.headers.get("authorization"), `Bearer token-${account}`);
+    assert.equal(input.request.headers.get("chatgpt-account-id"), account);
+    return input;
+  };
+  const first = await request("chatgpt");
+  const quota = () => Response.json({ error: { type: "usage_limit_reached", resets_in_seconds: 346941 } }, { status: 429 });
+  await hooks.get("http.response")({ ...first, response: quota() });
+  const retry = { ...first, error: { type: "provider.quota" }, decision: { retry: false } };
+  await hooks.get("retry")(retry);
+  assert.deepEqual(retry.decision, { retry: true, delay: 0 });
+  const reserve = await request("gpt20");
+  await hooks.get("http.response")({ ...reserve, response: new Response() });
+  now += 346941000 - 1;
+  const last = await request("gpt20");
+  await hooks.get("http.response")({ ...last, response: quota() });
+  await hooks.get("retry")(retry);
+  assert.deepEqual(retry.decision, { retry: false });
+  now++;
+  await request("chatgpt");
+});
+
+test("Запоздалый HTTP 429 не разрешает повтор другой попытки Codex", async () => {
+  for (const expired of [false, true]) {
+    const router = await fixture();
+    const request = () => ({ ...event("https://chatgpt.com/backend-api/codex/responses", "openai"),
+      agent: "build", sessionID: "overlap" });
+    const first = request();
+    await router.request(first);
+    if (expired) router.forget(first.sessionID);
+    const current = request();
+    await router.request(current);
+    await router.response({ ...first, response: new Response(null, { status: 429 }) });
+    const retry = { ...current, error: { type: "provider.quota" }, decision: { retry: false } };
+    await router.retry(retry);
+    assert.deepEqual(retry.decision, { retry: false });
+  }
+});
 
 test("Исключение дубликата из TUI не делает короткую метку однозначной для миграции", async () => {
   const integrations = {
