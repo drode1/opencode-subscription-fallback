@@ -1,4 +1,5 @@
 {
+  "panelDescription": "Account order and fallback when limits are reached",
   "unknownPlan": "Unknown plan",
   "loadError": "Could not load accounts. Retry",
   "saveError": "Order not saved. Refresh",

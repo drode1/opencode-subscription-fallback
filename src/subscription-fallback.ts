@@ -1,4 +1,4 @@
-import { emailKey } from "./settings.js";
+import { accountKey, emailKey } from "./settings.js";
 import type { PrioritySettings, SubscriptionProvider } from "./settings.js";
 
 const integrationIDs = { codex: "openai", go: "opencode-go" } as const;
@@ -10,7 +10,7 @@ const goPaths = new Set([
   "/inference/go/anthropic/v1/messages",
 ]);
 
-interface Connection {
+export interface Connection {
   id: string;
   label: string;
   type: string;
@@ -24,8 +24,13 @@ type Credential =
   | { type: "external" };
 
 export interface Integrations {
+  list(): Promise<{ data: readonly { id:string; name:string; connections:readonly Connection[] }[] }>;
+  connection: {
+    active(id:string):Promise<Connection | undefined>;
+    resolve(connection: Connection): Promise<Credential | undefined>;
+  };
   get(input: { integrationID: string }): Promise<{ data: { connections: readonly Connection[] } }>;
-  connection: { resolve(connection: Connection): Promise<Credential | undefined> };
+
 }
 
 interface Model {
@@ -93,18 +98,18 @@ function providerFor(event: RequestEvent): SubscriptionProvider | undefined {
 }
 
 export async function accountDirectory(integrations: Integrations, provider: SubscriptionProvider) {
-  const { data } = await integrations.get({ integrationID: integrationIDs[provider] });
+  const { data } = await integrations.get({ integrationID: provider === "codex" || provider === "go" ? integrationIDs[provider] : provider.slice(9) });
   const methods = provider === "codex" ? "oauth" : "key";
   const matching = new Map<string, Connection[]>();
   const migrationLabels: string[] = [];
   for (const connection of data.connections) {
     if (connection.type !== "credential" || connection.status?.status === "needs_auth"
-        || (connection.method !== undefined && connection.method !== methods)
+        || (!provider.startsWith("provider:") && connection.method !== undefined && connection.method !== methods)
         || typeof connection.label !== "string") continue;
     migrationLabels.push(connection.label);
     let email: string;
     try {
-      email = emailKey(connection.label);
+      email = accountKey(provider, connection.label);
     } catch {
       continue;
     }
@@ -137,12 +142,14 @@ export function codexPlan(credential: Credential | undefined) {
   return typeof name === "string" && /^[a-z][a-z0-9 -]{0,31}$/i.test(name) ? name : undefined;
 }
 
-function retryDelay(response: Response, now: number): number {
+export const minimumCooldown = 30 * 60_000;
+
+export function retryDelay(response: Response, now: number): number {
   const value = response.headers.get("retry-after");
-  if (!value) return 30_000;
+  if (!value) return minimumCooldown;
   const delay = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - now;
   // The next native attempt may run after the full Retry-After delay.
-  return Number.isFinite(delay) ? Math.max(delay, 0) + 30_000 : 30_000;
+  return Number.isFinite(delay) ? Math.max(minimumCooldown, delay + 30_000) : minimumCooldown;
 }
 
 export function createSubscriptionRouter(settings: PrioritySettings, integrations: Integrations) {
@@ -353,7 +360,7 @@ export function createSubscriptionRouter(settings: PrioritySettings, integration
           && frame.type === "response.failed" && responseID === attempt.responseID);
         if (beforeOutput && !hasOutput
             && (frame.status === 429 || frame.status_code === 429 || limits.has(error?.code) || limits.has(error?.type))) {
-          cool(attempt.bucket, Date.now() + (error?.code === "usage_limit_reached" ? 30 * 60_000 : 30_000));
+          cool(attempt.bucket, Date.now() + Math.max(minimumCooldown, Number.isSafeInteger(error?.resets_in_seconds) ? error.resets_in_seconds * 1000 : 0));
           attempt.stage = "limited";
         } else if (beforeOutput && !hasOutput && error?.code === "model_not_found"
             && accountModelError(error.message, event.model)) {

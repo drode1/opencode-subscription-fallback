@@ -16,7 +16,7 @@ export async function editSubscriptionPriority(
   connected: readonly string[] = [],
 ): Promise<void> {
   const order = [...await settings.get(provider)];
-  const title = provider === "go" ? "Приоритет OpenCode Go" : "Приоритет Codex";
+  const title = provider === "go" ? "Приоритет OpenCode Go" : provider === "codex" ? "Приоритет Codex" : `Приоритет ${provider.slice(9)}`;
 
   while (true) {
     const accounts = order.map((email, index) => ({ title: email, value: String(index) }));

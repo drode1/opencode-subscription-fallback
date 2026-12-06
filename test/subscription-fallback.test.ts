@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import test from "node:test";
 import { createPrioritySettings, migrateLegacyOrder } from "../dist/settings.js";
+import { nativePriority } from "../dist/native-priority.js";
 import { accountDirectory, createSubscriptionRouter } from "../dist/subscription-fallback.js";
 
 const alpha = "same@one.invalid";
@@ -237,7 +238,7 @@ test("Штатный повтор после Retry-After использует р
     ...first,
     response: new Response(null, { status: 429, headers: { "retry-after": "2" } }),
   });
-  now += 2100;
+  now += 30 * 60_000 - 1;
   const retry = event();
   await router.request(retry);
   assert.equal(retry.request.headers.get("authorization"), "Bearer go-1");
@@ -423,4 +424,50 @@ test("Пересекающиеся попытки одной сессии не �
   const other = handshake("independent");
   await router.handshake(other);
   assert.equal(other.headers.authorization, "Bearer codex-0");
+});
+
+test("Новый провайдер: нативный выбор подключения по метке без email и пауза до границы TTL", async t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const connections = ["team", "personal"].map((label,i) => ({label,id:String(i),type:"credential",method:i ? "key" : "oauth"}));
+  let active = connections[0];
+  const activations = [];
+  const hooks = nativePriority("provider:third", {get:async()=>["team","personal"]}, {
+    get: async({integrationID})=>{ assert.equal(integrationID,"third"); return {data:{connections}} },
+    connection:{active:async()=>active}
+  }, async id=>{ active=connections.find(c=>c.id===id); activations.push(id); });
+  const first = {...event(),agent:"test",sessionID:"first"};
+  await hooks.prepare(first);
+  await hooks.request(first);
+  await hooks.response({...first,response:new Response(null,{status:429})});
+  const retry = {...first,error:{type:"provider.rate-limit"},decision:{retry:false}};
+  await hooks.retry(retry);
+  assert.deepEqual(retry.decision,{retry:true,delay:0});
+  for (const ms of [30_000, 30 * 60_000 - 30_001]) {
+    now += ms;
+    await hooks.prepare({...first,sessionID:"another"});
+    assert.equal(active.id,"1");
+  }
+  now++;
+  await hooks.prepare(first);
+  assert.deepEqual(activations,["1","0"]);
+});
+
+test("Обычный Codex WebSocket 429 не возвращает аккаунт до конца 30 минут", async t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const router = await fixture();
+  const event = {sessionID:"start",agent:"test",kind:"primary",model:{providerID:"openai",id:"fixture"}};
+  async function pick(sessionID) {
+    const call = {...event,sessionID,url:"wss://chatgpt.com/backend-api/codex/responses",headers:{}};
+    await router.handshake(call);
+    return call.headers["chatgpt-account-id"];
+  }
+  assert.equal(await pick("start"),"account-0");
+  router.send({...event,frame:JSON.stringify({type:"response.create",model:"fixture"})});
+  router.receive({...event,frame:JSON.stringify({type:"error",status:429,error:{code:"rate_limit_exceeded"}})});
+  now+=30*60_000-1;
+  assert.equal(await pick("before"),"account-1");
+  now++;
+  assert.equal(await pick("after"),"account-0");
 });

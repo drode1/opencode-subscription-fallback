@@ -1,11 +1,15 @@
 import { Rpc } from "@opencode/plugin/rpc";
 
-const provider = { type: "string", enum: ["codex", "go"] };
+const provider = { type: "string", pattern: "^(codex|go|provider:[a-zA-Z0-9_.-]+)$" };
 const order = { type: "array", items: { type: "string" } };
 
 export const PriorityRpc = Rpc.define({
   id: "subscription-fallback-priority",
   methods: {
+    providers: {
+      input: {type:"object", properties:{}, additionalProperties:false},
+      output: {type:"array", items:{type:"object", properties:{provider, title:{type:"string"}}, required:["provider","title"], additionalProperties:false}},
+    },
     get: {
       input: { type: "object", properties: { provider }, required: ["provider"], additionalProperties: false },
       output: {

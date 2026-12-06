@@ -6,7 +6,7 @@ module.exports = plugin.defineWindow(ctx => {
   const server = ctx.GetService("Server")
   const clock = ctx.GetService("System")
   const i18n = ctx.GetService("I18n")
-  const providers = [["codex", "Codex"], ["go", "OpenCode Go"]]
+
   const pages = {slot:null, panel:null}
 
   async function call(scope, method, input) {
@@ -18,7 +18,8 @@ module.exports = plugin.defineWindow(ctx => {
   async function load(state) {
     state.loading = true
     try {
-      state.groups = await Promise.all(providers.map(async ([provider, title]) => {
+      const providers = await call(state.scope, "providers", {})
+      state.groups = await Promise.all(providers.map(async ({provider, title}) => {
         const { connected, order, plans } = await call(state.scope, "get", {provider})
         const accounts = [...new Set([...order, ...connected])].filter(x => connected.includes(x))
         return {provider, title, accounts, connected, plans: plans ?? {}}
@@ -96,7 +97,7 @@ module.exports = plugin.defineWindow(ctx => {
     const session = sessions.Routed()
     return render(view, "slot", props.server, session?.serverId === props.server ? session?.directory : null)
   }})
-  const panel=ctx.AddPanel({id:"priority",title:i18n.T("title"),pane:"side",render:(view,props)=>render(view, "panel", sessions.Get(props.sessionId)?.serverId, props.directory)})
+  const panel=ctx.AddPanel({id:"priority",title:i18n.T("title"),icon:"priority-list",description:i18n.T("panelDescription"),pane:"side",render:(view,props)=>render(view, "panel", sessions.Get(props.sessionId)?.serverId, props.directory)})
   ctx.AddCommand({id:"priority",title:i18n.T("open"),slash:{name:"subscription-priority"},requiresSession:true,run(){
     const session=sessions.Routed()
     if(session)ctx.GetService("Layout").OpenPanel("priority",{sessionId:session.id,mode:"select",pane:"side"})

@@ -23,7 +23,8 @@ test("Перетаскивание сохраняет порядок в opencode
   const initial={plugins:[{package:"opencode-subscription-fallback",options:{enabledProviders:["go"]}}]};
   writeFileSync(path,JSON.stringify(initial));
   let fail=false;
-  let methods, request;
+  let methods, request, activeID = "0";
+  const genericHooks = new Map();
   await backend.setup({
     options: { enabledProviders: ["go"] },
     storage: { get: key => state.get(key), set(key, value) {
@@ -31,12 +32,20 @@ test("Перетаскивание сохраняет порядок в opencode
       state.set(key, value);
     } },
     rpc: { register: (_, handlers) => { methods = handlers; } },
+    provider:{list:async()=>({data:[{id:"third-models",integrationID:"third"}]})},
+    credential:{activate:async({credentialID})=>{ activeID=credentialID; }},
     integration: {
+      list: async () => ({ data: [
+        {id:"openai",name:"OpenAI",connections:labels.map(label=>({type:"credential",label}))},
+        {id:"opencode-go",name:"OpenCode Go",connections:labels.map(label=>({type:"credential",label}))},
+        {id:"third",name:"Third",connections:labels.map(label=>({type:"credential",label}))}
+      ] }),
       get: () => ({ data: { connections: labels.map((label, i) => ({ label, type: "credential", id: String(i) })) } }),
-      connection: { resolve: async ({ id }) => ({ type: "key", key: "fixture-" + id }) },
+      connection: { active:async()=>({id:activeID}), resolve: async ({ id }) => ({ type: "key", key: "fixture-" + id }) },
     },
-    session: { hook: (name, fn) => { if (name === "http.request") request = fn; } },
+    session: { hook: (name, fn, {providerID}) => { if(providerID==="third-models"){genericHooks.set(name,fn);return;} if (name === "http.request") request = fn; } },
   });
+  assert.ok((await methods.providers({})).some(p=>p.title==="Third"));
   const module = { exports: null };
   const source = readFileSync(new URL("../plugins/subscription-fallback/init.js", import.meta.url), "utf8");
   const ui={text:text=>text,col:(_,c)=>c,row:(_,c)=>c,divider:()=>null,button:p=>p,dragItem:(p,c)=>({...p,c}),dropZone:(p,c)=>({...p,c})};
@@ -80,4 +89,10 @@ test("Перетаскивание сохраняет порядок в opencode
     }) };
   await request(event);
   assert.equal(event.request.headers.get("authorization"), "Bearer fixture-1");
+  await methods.save({provider:"provider:third",order:labels.toReversed()});
+  const third = await methods.get({provider:"provider:third"});
+  assert.deepEqual(third.order,labels.toReversed());
+  assert.equal(third.routing,true);
+  await genericHooks.get("experimental.model.resolve")({...event, sessionID:"third-session", model:{providerID:"third-models",id:"fixture"}});
+  assert.equal(activeID,"1");
 });

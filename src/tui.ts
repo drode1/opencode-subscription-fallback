@@ -9,6 +9,7 @@ interface TuiContext {
   location?: Location;
   data: { location: { default(): Location } };
   client: { rpc(contract: unknown): {
+    providers(input:object,options:{location:Location}):Promise<{provider:SubscriptionProvider;title:string}[]>;
     get(input: { provider: SubscriptionProvider }, options: { location: Location }):
       Promise<{ order: readonly string[]; connected: readonly string[]; ambiguousLegacy: boolean; ready: boolean; routing: boolean }>;
     save(input: { provider: SubscriptionProvider; order: unknown }, options: { location: Location }):
@@ -39,14 +40,13 @@ export default Plugin.define({
         palette: true,
         slash: { name: "subscription-priority" },
         async run() {
-          const provider = await dialog.select("Приоритет подписок", [
-            { title: "Codex", value: "codex" },
-            { title: "OpenCode Go", value: "go" },
-          ]);
-          if (provider !== "codex" && provider !== "go") return;
           const client = ctx.client.rpc(PriorityRpc);
           const options = { location: ctx.location ?? ctx.data.location.default() };
           try {
+            const providers = await client.providers({}, options);
+            const choice = await dialog.select("Приоритет подписок", providers.map(p=>({title:p.title,value:p.provider})));
+            const provider = providers.find(p=>p.provider === choice)?.provider;
+            if (!provider) return;
             const { order, connected, ambiguousLegacy } = await client.get({ provider }, options);
             if (!connected.length || ambiguousLegacy) {
               await ctx.ui.dialog.alert({

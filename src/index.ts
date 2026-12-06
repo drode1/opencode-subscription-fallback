@@ -1,13 +1,16 @@
 import { accountDirectory, codexPlan, createSubscriptionRouter } from "./subscription-fallback.js";
-import type { Integrations, RequestEvent, RetryEvent, WebSocketEvent } from "./subscription-fallback.js";
-import { createPrioritySettings, emailKey, migrateLegacyOrder } from "./settings.js";
+import type { Connection, Integrations, RequestEvent, RetryEvent, WebSocketEvent } from "./subscription-fallback.js";
+import { createPrioritySettings, accountKey, migrateLegacyOrder } from "./settings.js";
 import type { SubscriptionProvider } from "./settings.js";
 import { readConfigOrder, saveConfigOrder } from "./config.js";
+import { nativePriority } from "./native-priority.js";
 import { PriorityRpc } from "./rpc.js";
 
 interface Context {
   options: { accountOrder?: Partial<Record<SubscriptionProvider,string[]>>; legacyCodexAccountOrder?: unknown; enabledProviders?: readonly SubscriptionProvider[] };
   integration: Integrations;
+  provider: {list():Promise<{data:{id:string; integrationID?:string}[]}>};
+  credential: {activate(input:{credentialID:string}):Promise<void>};
   storage: {
     get(key: string): Promise<unknown>;
     set(key: string, value: readonly string[]): Promise<void>;
@@ -19,6 +22,7 @@ interface Context {
     subscribe(options: { types: readonly string[]; signal: AbortSignal }): AsyncIterable<{ data: { sessionID: string } }>;
   };
   rpc: { register(contract: unknown, methods: {
+    providers(input: object):Promise<{provider:SubscriptionProvider; title:string}[]>;
     get(input: { provider: SubscriptionProvider }): Promise<{
       order: readonly string[]; connected: readonly string[]; plans?: Record<string,string>; ambiguousLegacy: boolean; ready: boolean; routing: boolean;
     }>;
@@ -27,6 +31,7 @@ interface Context {
 }
 
 interface HttpHooks {
+  "experimental.model.resolve": (event: WebSocketEvent) => Promise<void>;
   "http.request": (event: RequestEvent) => Promise<void>;
   "http.response": (event: RequestEvent & { response: Response }) => void | Promise<void>;
   "experimental.ws.handshake": (event: WebSocketEvent & { url: string; headers: Record<string, string> }) => Promise<void>;
@@ -47,12 +52,75 @@ export default {
         await saveConfigOrder(provider, value);
       },
     });
-    const router = createSubscriptionRouter(settings, ctx.integration);
+    // Some catalogs bind OpenCode Go to the same integration as OpenCode.
+    let goID: string | undefined;
+    async function goIntegration() {
+      if (!goID) goID = (await ctx.provider?.list())?.data.find(row => row.id === "opencode-go")?.integrationID ?? "opencode-go";
+      return goID;
+    }
+    const integrations: Integrations = {
+      list: () => ctx.integration.list(),
+      get: async ({integrationID}) => ctx.integration.get({integrationID:integrationID === "opencode-go" ? await goIntegration() : integrationID}),
+      connection: ctx.integration.connection,
+    };
+    const router = createSubscriptionRouter(settings, integrations);
     const enabled = new Set<SubscriptionProvider>();
     const controller = new AbortController();
-    async function activate(provider:SubscriptionProvider) {
+    const cleanup = new Set<(sessionID:string)=>void>();
+    const activating = new Map<SubscriptionProvider,Promise<void>>();
+    async function providers() {
+      const [{data}, goID] = await Promise.all([ctx.integration.list(),goIntegration()]);
+      const groups: {provider:SubscriptionProvider;title:string}[] = [];
+      for (const item of data) {
+        const connections = item.connections.filter(c=>c.type === "credential" && c.status?.status !== "needs_auth");
+        if (connections.length < 2) continue;
+        if (item.id === goID && connections.filter(c => !c.method || c.method === "key").length >= 2) {
+          groups.push({provider:"go",title:"OpenCode Go"});
+        }
+        if (item.id === "opencode-go") continue;
+        if (item.id === "openai") {
+          const oauth = connections.filter(c => c.method === "oauth" || c.method === undefined);
+          if (oauth.length >= 2) groups.push({provider:"codex",title:"Codex"});
+          if (oauth.length !== connections.length) groups.push({provider:"provider:openai",title:item.name});
+        } else {
+          groups.push({provider:`provider:${item.id}`,title:item.name || item.id});
+        }
+      }
+      return groups;
+    }
+    async function ready(provider:SubscriptionProvider, order:readonly string[], directory?:ReadonlyMap<string,Connection>) {
+      if (!provider.startsWith("provider:")) return router.ready(provider,order,directory);
+      if (order.length < 2) return false;
+      const byEmail = directory ?? (await accountDirectory(integrations,provider)).byEmail;
+      return order.every(label=>byEmail.has(label));
+    }
+    function activate(provider:SubscriptionProvider) {
+      let task = activating.get(provider);
+      if (!task) {
+        task = register(provider).finally(()=>activating.delete(provider));
+        activating.set(provider,task);
+      }
+      return task;
+    }
+    async function register(provider:SubscriptionProvider) {
       if(enabled.has(provider))return;
 
+      if (provider.startsWith("provider:")) {
+        const integrationID = provider.slice(9);
+        const inventory = await ctx.provider.list();
+        const ids = inventory.data.filter(item => (item.integrationID ?? item.id) === integrationID && item.id !== "opencode-go").map(item=>item.id);
+        if (!ids.length) ids.push(integrationID);
+        const hooks = nativePriority(provider, settings, ctx.integration, id=>ctx.credential.activate({credentialID:id}));
+        cleanup.add(hooks.forget);
+        for (const providerID of ids) {
+          await ctx.session.hook("experimental.model.resolve",hooks.prepare,{providerID});
+          await ctx.session.hook("http.request",hooks.request,{providerID});
+          await ctx.session.hook("http.response",hooks.response,{providerID});
+          await ctx.session.hook("retry",hooks.retry,{providerID});
+        }
+        enabled.add(provider);
+        return;
+      }
       const providerID = provider === "codex" ? "openai" : "opencode-go";
       await ctx.session.hook("http.request", router.request, { providerID });
       await ctx.session.hook("http.response", router.response, { providerID });
@@ -64,18 +132,25 @@ export default {
       }
       enabled.add(provider);
       if(provider==="codex"){
-        const types=["session.execution.failed","session.execution.succeeded","session.execution.interrupted","session.deleted"];
-        void (async()=>{for await(const event of ctx.event.subscribe({types,signal:controller.signal}))router.forget(event.data.sessionID);})().catch(()=>undefined);
+        cleanup.add(router.forget);
       }
     }
-    for(const provider of ctx.options.enabledProviders??[])if(await router.ready(provider,await settings.get(provider)))await activate(provider);
+    const types=["session.execution.failed","session.execution.succeeded","session.execution.interrupted","session.deleted"];
+    void (async()=>{for await(const event of ctx.event.subscribe({types,signal:controller.signal})) {
+      for (const forget of cleanup) forget(event.data.sessionID);
+    }})().catch(()=>undefined);
+    for (const provider of ctx.options.enabledProviders ?? []) {
+      if (await ready(provider,await settings.get(provider)).catch(()=>false)) await activate(provider);
+    }
     await ctx.rpc.register(PriorityRpc, {
+      providers,
       async get({ provider }) {
-        const { byEmail, migrationLabels } = await accountDirectory(ctx.integration, provider);
+        const { byEmail, migrationLabels } = await accountDirectory(integrations, provider);
         const labels = [...byEmail.values()].map(({ label }) => label).sort();
         const plans: Record<string,string> = {};
         for (const connection of byEmail.values()) {
           if(provider==="go"){ plans[connection.label]="OpenCode Go"; continue; }
+          if(provider!=="codex") continue;
           const cred=await ctx.integration.connection.resolve(connection).catch(()=>undefined);
           const plan = codexPlan(cred);
           if (plan) plans[connection.label] = plan;
@@ -83,12 +158,12 @@ export default {
         const saved = await settings.get(provider);
         if (saved.length) {
           const order = saved.flatMap((email) => {
-            const entry = byEmail.get(emailKey(email));
+            const entry = byEmail.get(accountKey(provider,email));
             return entry ? [entry.label] : [];
           });
           return {
             order, connected: labels, plans, ambiguousLegacy: false,
-            ready: await router.ready(provider, saved, byEmail), routing: enabled.has(provider),
+            ready: await ready(provider,saved,byEmail), routing: enabled.has(provider),
           };
         }
         const legacy = provider === "codex" ? ctx.options.legacyCodexAccountOrder : undefined;
@@ -99,12 +174,12 @@ export default {
         };
       },
       async save({ provider, order }) {
-        const { byEmail } = await accountDirectory(ctx.integration, provider);
-        if (!order.every((email) => byEmail.has(emailKey(email)))) {
+        const { byEmail } = await accountDirectory(integrations, provider);
+        if (!order.every((email) => byEmail.has(accountKey(provider,email)))) {
           throw new Error("Метка подключения отсутствует или неоднозначна.");
         }
         await settings.save(provider, order);
-        if(await router.ready(provider,order,byEmail))await activate(provider);
+        if(await ready(provider,order,byEmail))await activate(provider);
         return { saved: true };
       },
     });
