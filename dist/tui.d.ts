@@ -12,6 +12,12 @@ interface TuiContext {
     };
     client: {
         rpc(contract: unknown): {
+            providers(input: object, options: {
+                location: Location;
+            }): Promise<{
+                provider: SubscriptionProvider;
+                title: string;
+            }[]>;
             get(input: {
                 provider: SubscriptionProvider;
             }, options: {

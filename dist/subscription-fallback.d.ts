@@ -1,5 +1,5 @@
 import type { PrioritySettings, SubscriptionProvider } from "./settings.js";
-interface Connection {
+export interface Connection {
     id: string;
     label: string;
     type: string;
@@ -21,6 +21,17 @@ type Credential = {
     type: "external";
 };
 export interface Integrations {
+    list(): Promise<{
+        data: readonly {
+            id: string;
+            name: string;
+            connections: readonly Connection[];
+        }[];
+    }>;
+    connection: {
+        active(id: string): Promise<Connection | undefined>;
+        resolve(connection: Connection): Promise<Credential | undefined>;
+    };
     get(input: {
         integrationID: string;
     }): Promise<{
@@ -28,9 +39,6 @@ export interface Integrations {
             connections: readonly Connection[];
         };
     }>;
-    connection: {
-        resolve(connection: Connection): Promise<Credential | undefined>;
-    };
 }
 interface Model {
     providerID: string;
@@ -67,6 +75,8 @@ export declare function accountDirectory(integrations: Integrations, provider: S
     migrationLabels: string[];
 }>;
 export declare function codexPlan(credential: Credential | undefined): string | undefined;
+export declare const minimumCooldown: number;
+export declare function retryDelay(response: Response, now: number): number;
 export declare function createSubscriptionRouter(settings: PrioritySettings, integrations: Integrations): {
     ready(provider: SubscriptionProvider, order: readonly string[], byEmail?: ReadonlyMap<string, Connection>): Promise<boolean>;
     request(event: RequestEvent): Promise<void>;

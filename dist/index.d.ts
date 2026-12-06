@@ -7,6 +7,19 @@ interface Context {
         enabledProviders?: readonly SubscriptionProvider[];
     };
     integration: Integrations;
+    provider: {
+        list(): Promise<{
+            data: {
+                id: string;
+                integrationID?: string;
+            }[];
+        }>;
+    };
+    credential: {
+        activate(input: {
+            credentialID: string;
+        }): Promise<void>;
+    };
     storage: {
         get(key: string): Promise<unknown>;
         set(key: string, value: readonly string[]): Promise<void>;
@@ -28,6 +41,10 @@ interface Context {
     };
     rpc: {
         register(contract: unknown, methods: {
+            providers(input: object): Promise<{
+                provider: SubscriptionProvider;
+                title: string;
+            }[]>;
             get(input: {
                 provider: SubscriptionProvider;
             }): Promise<{
@@ -48,6 +65,7 @@ interface Context {
     };
 }
 interface HttpHooks {
+    "experimental.model.resolve": (event: WebSocketEvent) => Promise<void>;
     "http.request": (event: RequestEvent) => Promise<void>;
     "http.response": (event: RequestEvent & {
         response: Response;

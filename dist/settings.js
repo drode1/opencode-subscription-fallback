@@ -6,6 +6,8 @@ function storageKey(provider) {
         case "go":
             return `subscription-fallback.priority.${provider}.v1`;
         default:
+            if (/^provider:[a-zA-Z0-9_.-]+$/.test(provider))
+                return `subscription-fallback.priority.${provider}.v1`;
             throw new Error("Неизвестный провайдер подписки.");
     }
 }
@@ -28,14 +30,21 @@ export function emailKey(label) {
     }
     return `${local}@${domain.toLowerCase()}`;
 }
-function validateOrder(value) {
+export function accountKey(provider, label) {
+    if (!provider.startsWith("provider:"))
+        return emailKey(label);
+    if (typeof label !== "string" || !label.trim() || /[\x00-\x1f]/.test(label))
+        throw Error("Некорректная метка подключения.");
+    return label;
+}
+function validateOrder(value, provider = "codex") {
     if (!Array.isArray(value)) {
         throw new Error("Приоритет должен быть списком полных email.");
     }
     const keys = new Set();
     const order = [];
     for (const label of value) {
-        const key = emailKey(label);
+        const key = accountKey(provider, label);
         if (keys.has(key)) {
             throw new Error("В приоритете повторяется email.");
         }
@@ -48,11 +57,11 @@ export function createPrioritySettings(storage) {
     return {
         async get(provider) {
             const saved = await storage.read(storageKey(provider), provider);
-            return saved === undefined ? [] : validateOrder(saved);
+            return saved === undefined ? [] : validateOrder(saved, provider);
         },
         async save(provider, order) {
             const key = storageKey(provider);
-            await storage.write(key, validateOrder(order), provider);
+            await storage.write(key, validateOrder(order, provider), provider);
         },
     };
 }
