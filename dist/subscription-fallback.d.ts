@@ -1,0 +1,89 @@
+import type { PrioritySettings, SubscriptionProvider } from "./settings.js";
+interface Connection {
+    id: string;
+    label: string;
+    type: string;
+    method?: string;
+    status?: {
+        status: string;
+    };
+}
+type Credential = {
+    type: "key";
+    key: string;
+} | {
+    type: "oauth";
+    methodID: string;
+    access: string;
+    expires: number;
+    metadata?: Record<string, unknown>;
+} | {
+    type: "external";
+};
+export interface Integrations {
+    get(input: {
+        integrationID: string;
+    }): Promise<{
+        data: {
+            connections: readonly Connection[];
+        };
+    }>;
+    connection: {
+        resolve(connection: Connection): Promise<Credential | undefined>;
+    };
+}
+interface Model {
+    providerID: string;
+    id: string;
+    variant?: string;
+}
+export interface RequestEvent {
+    kind: string;
+    model: Model;
+    request: Request;
+}
+export interface WebSocketEvent {
+    agent: string;
+    sessionID: string;
+    kind: string;
+    model: Model;
+}
+export interface RetryEvent {
+    agent: string;
+    sessionID: string;
+    model: Model;
+    error: {
+        type: string;
+        status?: number;
+    };
+    decision: {
+        retry: false;
+    } | {
+        retry: true;
+        delay: number;
+    };
+}
+export declare function accountDirectory(integrations: Integrations, provider: SubscriptionProvider): Promise<{
+    byEmail: Map<string, Connection>;
+    migrationLabels: string[];
+}>;
+export declare function createSubscriptionRouter(settings: PrioritySettings, integrations: Integrations): {
+    ready(provider: SubscriptionProvider, order: readonly string[], byEmail?: ReadonlyMap<string, Connection>): Promise<boolean>;
+    request(event: RequestEvent): Promise<void>;
+    response(event: RequestEvent & {
+        response: Response;
+    }): void;
+    handshake(event: WebSocketEvent & {
+        url: string;
+        headers: Record<string, string>;
+    }): Promise<void>;
+    send(event: WebSocketEvent & {
+        frame: string;
+    }): void;
+    receive(event: WebSocketEvent & {
+        frame: string;
+    }): void;
+    retry(event: RetryEvent): Promise<void>;
+    forget(sessionID: string): void;
+};
+export {};
