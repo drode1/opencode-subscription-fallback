@@ -1,6 +1,6 @@
 import { Rpc } from "@opencode/plugin/rpc";
 
-const provider = { type: "string", pattern: "^(codex|go|provider:[a-zA-Z0-9_.-]+)$" };
+const provider = { type: "string" };
 const order = { type: "array", items: { type: "string" } };
 
 export const PriorityRpc = Rpc.define({

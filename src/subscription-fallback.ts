@@ -98,6 +98,7 @@ function providerFor(event: RequestEvent): SubscriptionProvider | undefined {
 }
 
 export async function accountDirectory(integrations: Integrations, provider: SubscriptionProvider) {
+  if (provider !== "codex" && provider !== "go" && !/^provider:[a-zA-Z0-9_.-]+$/.test(provider)) throw Error("Неизвестный провайдер подписки.");
   const { data } = await integrations.get({ integrationID: provider === "codex" || provider === "go" ? integrationIDs[provider] : provider.slice(9) });
   const methods = provider === "codex" ? "oauth" : "key";
   const matching = new Map<string, Connection[]>();
