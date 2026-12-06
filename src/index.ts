@@ -27,7 +27,7 @@ interface Context {
 
 interface HttpHooks {
   "http.request": (event: RequestEvent) => Promise<void>;
-  "http.response": (event: RequestEvent & { response: Response }) => void;
+  "http.response": (event: RequestEvent & { response: Response }) => void | Promise<void>;
   "experimental.ws.handshake": (event: WebSocketEvent & { url: string; headers: Record<string, string> }) => Promise<void>;
   "experimental.ws.send": (event: WebSocketEvent & { frame: string }) => void;
   "experimental.ws.receive": (event: WebSocketEvent & { frame: string }) => void;

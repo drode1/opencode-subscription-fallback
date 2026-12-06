@@ -188,6 +188,58 @@ test("Миграция короткой метки требует единств
   assert.equal(migrateLegacyOrder(["unknown"], [alpha]), undefined);
 });
 
+test("Codex повторяет отказ в модели на резерве по HTTP и WebSocket", async (context) => {
+  for (const transport of ["http", "ws"]) {
+    await context.test(transport, async () => {
+      const router = await fixture();
+      const model = { providerID: "openai", id: "fixture-model", variant: "high" };
+      const metadata = { agent: "build", sessionID: "model-test", kind: "primary" };
+      const error = {
+        code: "model_not_found",
+        message: "The 'fixture-model' model is not supported when using Codex with a ChatGPT account.",
+      };
+      const send = async (ref = model) => {
+        if (transport === "http") {
+          const item = { ...event("https://chatgpt.com/backend-api/codex/responses", "openai"), ...metadata, model: ref };
+          await router.request(item);
+          return { item, auth: item.request.headers.get("authorization") };
+        }
+        const item = { ...metadata, model: ref, url: "wss://chatgpt.com/backend-api/codex/responses", headers: {} };
+        await router.handshake(item);
+        router.send({ ...item, frame: JSON.stringify({ type: "response.create", model: ref.id }) });
+        return { item, auth: item.headers.authorization };
+      };
+      const reject = async ({ item }) => {
+        if (transport === "http") await router.response({ ...item, response: Response.json({ error }, { status: 400 }) });
+        else router.receive({ ...item, frame: JSON.stringify({ type: "error", error }) });
+      };
+      const retry = async (message) => {
+        const call = { ...metadata, model, error: { type: "provider.error", status: 400, message }, decision: { retry: false } };
+        await router.retry(call);
+        return call.decision;
+      };
+      const first = await send();
+      assert.equal(first.auth, "Bearer codex-0");
+      await reject(first);
+      assert.deepEqual(await retry("Ordinary bad request"), { retry: false });
+      assert.deepEqual(await retry(error.message), { retry: true, delay: 0 });
+      const reserve = await send();
+      assert.equal(reserve.auth, "Bearer codex-1");
+      assert.deepEqual(reserve.item.model, model);
+      await reject(reserve);
+      assert.deepEqual(await retry(error.message), { retry: false });
+      assert.equal((await send({ ...model, id: "other-model" })).auth, "Bearer codex-0");
+
+      router.forget(metadata.sessionID);
+      const concurrentFirst = await send();
+      const concurrentSecond = await send();
+      await reject(concurrentSecond);
+      await reject(concurrentFirst);
+      assert.deepEqual(await retry(error.message), { retry: false });
+    });
+  }
+});
+
 test("Codex WebSocket повторяет отказавший primary с резервным аккаунтом", async () => {
   const router = await fixture();
   const model = { providerID: "openai", id: "fixture-model", variant: "high" };

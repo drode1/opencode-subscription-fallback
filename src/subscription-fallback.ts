@@ -34,9 +34,7 @@ interface Model {
   variant?: string;
 }
 
-export interface RequestEvent {
-  kind: string;
-  model: Model;
+export interface RequestEvent extends WebSocketEvent {
   request: Request;
 }
 
@@ -51,7 +49,7 @@ export interface RetryEvent {
   agent: string;
   sessionID: string;
   model: Model;
-  error: { type: string; status?: number };
+  error: { type: string; status?: number; message?: string };
   decision: { retry: false } | { retry: true; delay: number };
 }
 
@@ -59,12 +57,14 @@ interface Selection {
   bucket: string;
   authorization: string;
   account?: string;
+  attempt?: Attempt;
 }
 
-interface SocketAttempt {
+interface Attempt {
   agent: string;
   model: Model;
-  stage: "handshake" | "sent" | "created" | "started" | "limited" | "ambiguous";
+  transport: "http" | "ws";
+  stage: "handshake" | "sent" | "created" | "started" | "limited" | "unsupported" | "ambiguous";
   responseID?: string;
   bucket?: string;
   expires: number;
@@ -73,6 +73,11 @@ interface SocketAttempt {
 const codexPath = "/backend-api/codex/responses";
 const limits = new Set(["usage_limit_reached", "rate_limit_exceeded", "insufficient_quota"]);
 const retryErrors = new Set(["provider.rate-limit", "provider.quota", "provider.chatgpt-limit", "provider.chatgpt-workspace-limit"]);
+
+function accountModelError(message: unknown, model: Model) {
+  return typeof message === "string"
+    && message.trim().replace(/\.$/, "") === `The '${model.id}' model is not supported when using Codex with a ChatGPT account`;
+}
 
 function providerFor(event: RequestEvent): SubscriptionProvider | undefined {
   if (event.kind !== "primary" || event.request.method !== "POST") return;
@@ -136,7 +141,8 @@ function retryDelay(response: Response, now: number): number {
 export function createSubscriptionRouter(settings: PrioritySettings, integrations: Integrations) {
   const cooldowns = new Map<string, number>();
   const selections = new WeakMap<Request, Selection>();
-  const attempts = new Map<string, SocketAttempt>();
+  const attempts = new Map<string, Attempt>();
+  const rejectedModels = new Map<string, Set<string>>();
 
   async function resolve(provider: SubscriptionProvider, connection: Connection) {
     const credential = await integrations.connection.resolve(connection).catch(() => undefined);
@@ -158,7 +164,11 @@ export function createSubscriptionRouter(settings: PrioritySettings, integration
     return { authorization: `Bearer ${token}`, account };
   }
 
-  async function select(provider: SubscriptionProvider, model: Model): Promise<Selection | undefined> {
+  function modelKey(bucket: string, model: Model) {
+    return JSON.stringify([bucket, model.id]);
+  }
+
+  async function select(provider: SubscriptionProvider, { model, sessionID }: Pick<WebSocketEvent, "model" | "sessionID">): Promise<Selection | undefined> {
     const order = await settings.get(provider).catch(() => []);
     if (!order.length) return;
     const accounts = await accountDirectory(integrations, provider).catch(() => undefined);
@@ -173,7 +183,9 @@ export function createSubscriptionRouter(settings: PrioritySettings, integration
       const credential = await resolve(provider, connection);
       if (!credential) continue;
       const bucket = `${provider}:${pool}:${credential.account ?? connection.id}`;
-      if (!cooldowns.has(bucket)) return { bucket, ...credential };
+      if (!cooldowns.has(bucket) && !rejectedModels.get(sessionID)?.has(modelKey(bucket, model))) {
+        return { bucket, ...credential };
+      }
     }
   }
 
@@ -186,6 +198,34 @@ export function createSubscriptionRouter(settings: PrioritySettings, integration
     if (attempt && attempt.agent === event.agent && attempt.expires > Date.now()
         && attempt.model.providerID === event.model.providerID && attempt.model.id === event.model.id
         && (attempt.model.variant ?? "default") === (event.model.variant ?? "default")) return attempt;
+  }
+
+  function beginAttempt(event: WebSocketEvent, transport: Attempt["transport"]) {
+    const now = Date.now();
+    for (const [id, attempt] of attempts) {
+      if (attempt.expires <= now) {
+        attempts.delete(id);
+        rejectedModels.delete(id);
+      }
+    }
+    const prior = attempts.get(event.sessionID);
+    if (prior) {
+      prior.stage = "ambiguous";
+      return;
+    }
+    const attempt: Attempt = {
+      agent: event.agent, model: { ...event.model }, transport,
+      stage: transport === "http" ? "sent" : "handshake", expires: now + 600_000,
+    };
+    attempts.set(event.sessionID, attempt);
+    return attempt;
+  }
+
+  function rejectModel(sessionID: string, attempt: Attempt, bucket: string) {
+    const rejected = rejectedModels.get(sessionID) ?? new Set<string>();
+    rejected.add(modelKey(bucket, attempt.model));
+    rejectedModels.set(sessionID, rejected);
+    attempt.stage = "unsupported";
   }
 
   function websocketFrame(frame: string) {
@@ -214,35 +254,49 @@ export function createSubscriptionRouter(settings: PrioritySettings, integration
     async request(event: RequestEvent) {
       const provider = providerFor(event);
       if (!provider || !event.request.headers.get("authorization")?.startsWith("Bearer ")) return;
-      const selected = await select(provider, event.model);
-      if (!selected) return;
+      const attempt = provider === "codex" && event.sessionID ? beginAttempt(event, "http") : undefined;
+      const selected = await select(provider, event);
+      if (!selected) {
+        if (attempt && attempts.get(event.sessionID) === attempt && attempt.stage === "sent") attempts.delete(event.sessionID);
+        return;
+      }
       event.request.headers.set("authorization", selected.authorization);
       if (selected.account) event.request.headers.set("chatgpt-account-id", selected.account);
-      selections.set(event.request, selected);
+      selections.set(event.request, { ...selected, attempt });
     },
     response(event: RequestEvent & { response: Response }) {
       const selection = selections.get(event.request);
       selections.delete(event.request);
-      if (!selection || !providerFor(event) || event.response.status !== 429
+      const provider = providerFor(event);
+      if (!selection || !provider
           || event.request.headers.get("authorization") !== selection.authorization) return;
-      const now = Date.now();
-      cool(selection.bucket, now + retryDelay(event.response, now));
+      if (event.response.status === 429) {
+        const now = Date.now();
+        cool(selection.bucket, now + retryDelay(event.response, now));
+      }
+      const attempt = selection.attempt;
+      if (!attempt || matchingAttempt(event) !== attempt || attempt.stage !== "sent") return;
+      if (event.response.status < 400 || event.response.status >= 500 || event.response.status === 429) {
+        attempts.delete(event.sessionID);
+        return;
+      }
+      return event.response.clone().json().catch(() => null).then((body) => {
+        if (matchingAttempt(event) !== attempt || attempt.stage !== "sent") return;
+        const error = body?.error ?? body;
+        if (error?.code === "model_not_found" && accountModelError(error.message, event.model)) {
+          rejectModel(event.sessionID, attempt, selection.bucket);
+        } else {
+          attempts.delete(event.sessionID);
+        }
+      });
     },
     async handshake(event: WebSocketEvent & { url: string; headers: Record<string, string> }) {
       if (event.model.providerID !== integrationIDs.codex || event.kind !== "primary") return;
       const url = new URL(event.url);
       if (url.origin !== "wss://chatgpt.com" || url.pathname !== codexPath || url.username || url.password || url.search) return;
-      for (const [id, attempt] of attempts) {
-        if (attempt.expires <= Date.now()) attempts.delete(id);
-      }
-      const prior = attempts.get(event.sessionID);
-      if (prior) {
-        prior.stage = "ambiguous";
-        return;
-      }
-      const attempt: SocketAttempt = { agent: event.agent, model: event.model, stage: "handshake", expires: Date.now() + 600_000 };
-      attempts.set(event.sessionID, attempt);
-      const selected = await select("codex", event.model);
+      const attempt = beginAttempt(event, "ws");
+      if (!attempt) return;
+      const selected = await select("codex", event);
       if (attempts.get(event.sessionID) !== attempt || attempt.stage !== "handshake") return;
       if (!selected?.account) {
         attempts.delete(event.sessionID);
@@ -260,7 +314,7 @@ export function createSubscriptionRouter(settings: PrioritySettings, integration
     send(event: WebSocketEvent & { frame: string }) {
       if (event.kind !== "primary") return;
       const attempt = matchingAttempt(event);
-      if (!attempt?.bucket) return;
+      if (attempt?.transport !== "ws" || !attempt.bucket) return;
       const frame = websocketFrame(event.frame);
       if (frame.type !== "response.create" || frame.generate === false) return;
       attempt.stage = attempt.stage === "handshake" && frame.model === event.model.id ? "sent" : "ambiguous";
@@ -268,7 +322,7 @@ export function createSubscriptionRouter(settings: PrioritySettings, integration
     receive(event: WebSocketEvent & { frame: string }) {
       if (event.kind !== "primary") return;
       const attempt = matchingAttempt(event);
-      if (!attempt?.bucket || !["sent", "created", "started"].includes(attempt.stage)) return;
+      if (attempt?.transport !== "ws" || !attempt.bucket || !["sent", "created", "started"].includes(attempt.stage)) return;
       const frame = websocketFrame(event.frame);
       const responseID = frame.response?.id;
       if (attempt.responseID && typeof responseID === "string" && responseID !== attempt.responseID) return;
@@ -283,6 +337,9 @@ export function createSubscriptionRouter(settings: PrioritySettings, integration
             && (frame.status === 429 || frame.status_code === 429 || limits.has(error?.code) || limits.has(error?.type))) {
           cool(attempt.bucket, Date.now() + (error?.code === "usage_limit_reached" ? 30 * 60_000 : 30_000));
           attempt.stage = "limited";
+        } else if (beforeOutput && !hasOutput && error?.code === "model_not_found"
+            && accountModelError(error.message, event.model)) {
+          rejectModel(event.sessionID, attempt, attempt.bucket);
         } else {
           attempts.delete(event.sessionID);
         }
@@ -300,14 +357,20 @@ export function createSubscriptionRouter(settings: PrioritySettings, integration
     },
     async retry(event: RetryEvent) {
       const attempt = matchingAttempt(event);
-      if (attempt?.stage !== "limited" || (!retryErrors.has(event.error.type) && event.error.status !== 429)) return;
-      const alternative = await select("codex", event.model);
-      if (attempts.get(event.sessionID) !== attempt || attempt.stage !== "limited") return;
+      const stage = attempt?.stage;
+      if (stage === "limited") {
+        if (!retryErrors.has(event.error.type) && event.error.status !== 429) return;
+      } else if (stage !== "unsupported" || !accountModelError(event.error.message, event.model)) {
+        return;
+      }
+      const alternative = await select("codex", event);
+      if (attempts.get(event.sessionID) !== attempt || attempt?.stage !== stage) return;
       attempts.delete(event.sessionID);
       event.decision = alternative ? { retry: true, delay: 0 } : { retry: false };
     },
     forget(sessionID: string) {
       attempts.delete(sessionID);
+      rejectedModels.delete(sessionID);
     },
   };
 }
