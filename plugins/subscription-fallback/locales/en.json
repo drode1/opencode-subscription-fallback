@@ -6,5 +6,7 @@
   "open": "Open subscription priority",
   "loading": "Loading accounts…",
   "empty": "No provider has two connected accounts available.",
-  "noSession": "Session unavailable."
+  "noSession": "Session unavailable.",
+  "account": "Account",
+  "subscriptionType": "Subscription type"
 }

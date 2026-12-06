@@ -39,7 +39,7 @@ test("Перетаскивание сохраняет порядок в opencode
   });
   const module = { exports: null };
   const source = readFileSync(new URL("../plugins/subscription-fallback/init.js", import.meta.url), "utf8");
-  const ui={text:text=>text,col:(_,c)=>c,button:p=>p,dragItem:(p,c)=>({...p,c}),dropZone:(p,c)=>({...p,c})};
+  const ui={text:text=>text,col:(_,c)=>c,row:(_,c)=>c,divider:()=>null,button:p=>p,dragItem:(p,c)=>({...p,c}),dropZone:(p,c)=>({...p,c})};
   Function("require","module",source)(id=>id==="@opencode/ui"?ui:{defineWindow:fn=>fn},module);
   let slot,panel,routed; const session={serverId:"fixture",directory:"/project"};
   let lang="en";const catalogs=Object.fromEntries(["en","ru"].map(l=>[l,JSON.parse(readFileSync("plugins/subscription-fallback/locales/"+l+".json","utf8"))]));
@@ -59,12 +59,16 @@ test("Перетаскивание сохраняет порядок в opencode
   assert.match(JSON.stringify(panelRender()),/Codex/);
   assert.equal(render(),null);
   assert.match(JSON.stringify(panelRender()),/Codex/);
-  routed=session; const group=render().filter(node=>node.group==="priority-go");
+  routed=session;
+  for (const value of ["Account","Subscription type",...labels]) assert.ok(JSON.stringify(render()).includes(JSON.stringify(value)));
+  const group=render().flat(Infinity).filter(node=>node?.group==="priority-go");
   assert.equal(group.length,2);
-  assert.match(JSON.stringify(render()),/Unknown plan/);lang="ru";assert.match(JSON.stringify(render()),/Тариф неизвестен/);
+  assert.match(JSON.stringify(render()),/Unknown plan/);lang="ru";
+  for (const value of ["Аккаунт","Тип подписки"]) assert.ok(render().flat(Infinity).includes(value));
+  assert.match(JSON.stringify(render()),/Тариф неизвестен/);
   routed=null;
   assert.equal(render(),null);
-  const panelGroup=panelRender().filter(node=>node.group==="priority-go");
+  const panelGroup=panelRender().flat(Infinity).filter(node=>node?.group==="priority-go");
   fail=true; await panelGroup[0].onDrop({data:"1",placement:"before"});
   assert.deepEqual(JSON.parse(readFileSync(path)),initial);
   fail=false; await panelGroup[0].onDrop({data:"1",placement:"before"});

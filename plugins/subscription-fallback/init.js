@@ -47,6 +47,15 @@ module.exports = plugin.defineWindow(ctx => {
     finally { state.saving = false; refresh() }
   }
 
+  function tableRow(account, subscription, header = false) {
+    const text = {wrap:true, weight:header ? "semibold" : "regular"}
+    return ui.row({w:"full", align:"center", gap:8, px:8, py:8, fill:header ? "surface-2" : "surface-1"}, [
+      ui.text(header ? "" : "⠿", {w:12, color:"text-weak"}),
+      ui.col({grow:1, shrink:true}, [ui.text(account, text)]),
+      ui.col({w:116, shrink:false}, [ui.text(subscription, text)])
+    ])
+  }
+
   function refresh() { slot.Refresh(); panel.Refresh() }
   function render(view, surface, server, directory) {
     if (!server || !directory) {
@@ -61,19 +70,27 @@ module.exports = plugin.defineWindow(ctx => {
     for (const group of state.groups) {
       if (group.accounts.length < 2) continue
       const dragGroup = "priority-" + group.provider
-      nodes.push(ui.text(group.title, {role:"heading", weight:"semibold"}))
-      group.accounts.forEach((account, i) => {
-        const label = account[0] + "•••@••• · #" + (group.connected.indexOf(account) + 1)
-        nodes.push(ui.dropZone({key:dragGroup+"-"+group.connected.indexOf(account), group:dragGroup, onDrop:view.Handler(e => drop(state, group, account, e))}, [
-          ui.dragItem({group:dragGroup, data:String(group.connected.indexOf(account)), disabled:!!state.saving}, [
-            ui.text((i+1) + ". " + label + " · " + (group.plans[account] || i18n.T("unknownPlan")))
+      const rows = [tableRow(i18n.T("account"), i18n.T("subscriptionType"), true)]
+      for (const account of group.accounts) {
+        const index = group.connected.indexOf(account)
+        const plan = group.plans[account]
+        const subscription = ({plus:"Plus", prolite:"Pro Lite"})[plan] || plan || i18n.T("unknownPlan")
+        rows.push(ui.divider(), ui.dropZone({
+          key:dragGroup+"-"+index, group:dragGroup, onDrop:view.Handler(e => drop(state, group, account, e))
+        }, [
+          ui.dragItem({group:dragGroup, data:String(index), disabled:!!state.saving}, [
+            tableRow(account, subscription)
           ])
         ]))
-      })
+      }
+      nodes.push(ui.col({w:"full", gap:8}, [
+        ui.text(group.title, {role:"heading", size:18, weight:"semibold"}),
+        ui.col({w:"full", radius:5, clip:true}, rows)
+      ]))
     }
     if (state.error) nodes.push(ui.button({text:i18n.T(state.error),onPress:()=>load(state)}))
     if (!nodes.length && surface === "panel") return ui.text(i18n.T(state.loading ? "loading" : "empty"))
-    return nodes.length ? ui.col({gap:4,pad:6},nodes) : null
+    return nodes.length ? ui.col({gap:16,pad:16},nodes) : null
   }
   const slot=ctx.AddSlot({id:"priority",at:"sidebar.section",render(view, props) {
     const session = sessions.Routed()
