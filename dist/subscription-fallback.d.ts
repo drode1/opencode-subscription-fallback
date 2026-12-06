@@ -37,9 +37,7 @@ interface Model {
     id: string;
     variant?: string;
 }
-export interface RequestEvent {
-    kind: string;
-    model: Model;
+export interface RequestEvent extends WebSocketEvent {
     request: Request;
 }
 export interface WebSocketEvent {
@@ -55,6 +53,7 @@ export interface RetryEvent {
     error: {
         type: string;
         status?: number;
+        message?: string;
     };
     decision: {
         retry: false;
@@ -72,7 +71,7 @@ export declare function createSubscriptionRouter(settings: PrioritySettings, int
     request(event: RequestEvent): Promise<void>;
     response(event: RequestEvent & {
         response: Response;
-    }): void;
+    }): Promise<void> | undefined;
     handshake(event: WebSocketEvent & {
         url: string;
         headers: Record<string, string>;

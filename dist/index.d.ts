@@ -49,7 +49,7 @@ interface HttpHooks {
     "http.request": (event: RequestEvent) => Promise<void>;
     "http.response": (event: RequestEvent & {
         response: Response;
-    }) => void;
+    }) => void | Promise<void>;
     "experimental.ws.handshake": (event: WebSocketEvent & {
         url: string;
         headers: Record<string, string>;

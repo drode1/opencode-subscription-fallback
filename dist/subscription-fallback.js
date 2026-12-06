@@ -10,6 +10,10 @@ const goPaths = new Set([
 const codexPath = "/backend-api/codex/responses";
 const limits = new Set(["usage_limit_reached", "rate_limit_exceeded", "insufficient_quota"]);
 const retryErrors = new Set(["provider.rate-limit", "provider.quota", "provider.chatgpt-limit", "provider.chatgpt-workspace-limit"]);
+function accountModelError(message, model) {
+    return typeof message === "string"
+        && message.trim().replace(/\.$/, "") === `The '${model.id}' model is not supported when using Codex with a ChatGPT account`;
+}
 function providerFor(event) {
     if (event.kind !== "primary" || event.request.method !== "POST")
         return;
@@ -76,6 +80,7 @@ export function createSubscriptionRouter(settings, integrations) {
     const cooldowns = new Map();
     const selections = new WeakMap();
     const attempts = new Map();
+    const rejectedModels = new Map();
     async function resolve(provider, connection) {
         const credential = await integrations.connection.resolve(connection).catch(() => undefined);
         if (!credential)
@@ -100,7 +105,10 @@ export function createSubscriptionRouter(settings, integrations) {
             return;
         return { authorization: `Bearer ${token}`, account };
     }
-    async function select(provider, model) {
+    function modelKey(bucket, model) {
+        return JSON.stringify([bucket, model.id]);
+    }
+    async function select(provider, { model, sessionID }) {
         const order = await settings.get(provider).catch(() => []);
         if (!order.length)
             return;
@@ -120,8 +128,9 @@ export function createSubscriptionRouter(settings, integrations) {
             if (!credential)
                 continue;
             const bucket = `${provider}:${pool}:${credential.account ?? connection.id}`;
-            if (!cooldowns.has(bucket))
+            if (!cooldowns.has(bucket) && !rejectedModels.get(sessionID)?.has(modelKey(bucket, model))) {
                 return { bucket, ...credential };
+            }
         }
     }
     function cool(bucket, until) {
@@ -133,6 +142,32 @@ export function createSubscriptionRouter(settings, integrations) {
             && attempt.model.providerID === event.model.providerID && attempt.model.id === event.model.id
             && (attempt.model.variant ?? "default") === (event.model.variant ?? "default"))
             return attempt;
+    }
+    function beginAttempt(event, transport) {
+        const now = Date.now();
+        for (const [id, attempt] of attempts) {
+            if (attempt.expires <= now) {
+                attempts.delete(id);
+                rejectedModels.delete(id);
+            }
+        }
+        const prior = attempts.get(event.sessionID);
+        if (prior) {
+            prior.stage = "ambiguous";
+            return;
+        }
+        const attempt = {
+            agent: event.agent, model: { ...event.model }, transport,
+            stage: transport === "http" ? "sent" : "handshake", expires: now + 600_000,
+        };
+        attempts.set(event.sessionID, attempt);
+        return attempt;
+    }
+    function rejectModel(sessionID, attempt, bucket) {
+        const rejected = rejectedModels.get(sessionID) ?? new Set();
+        rejected.add(modelKey(bucket, attempt.model));
+        rejectedModels.set(sessionID, rejected);
+        attempt.stage = "unsupported";
     }
     function websocketFrame(frame) {
         try {
@@ -165,22 +200,47 @@ export function createSubscriptionRouter(settings, integrations) {
             const provider = providerFor(event);
             if (!provider || !event.request.headers.get("authorization")?.startsWith("Bearer "))
                 return;
-            const selected = await select(provider, event.model);
-            if (!selected)
+            const attempt = provider === "codex" && event.sessionID ? beginAttempt(event, "http") : undefined;
+            const selected = await select(provider, event);
+            if (!selected) {
+                if (attempt && attempts.get(event.sessionID) === attempt && attempt.stage === "sent")
+                    attempts.delete(event.sessionID);
                 return;
+            }
             event.request.headers.set("authorization", selected.authorization);
             if (selected.account)
                 event.request.headers.set("chatgpt-account-id", selected.account);
-            selections.set(event.request, selected);
+            selections.set(event.request, { ...selected, attempt });
         },
         response(event) {
             const selection = selections.get(event.request);
             selections.delete(event.request);
-            if (!selection || !providerFor(event) || event.response.status !== 429
+            const provider = providerFor(event);
+            if (!selection || !provider
                 || event.request.headers.get("authorization") !== selection.authorization)
                 return;
-            const now = Date.now();
-            cool(selection.bucket, now + retryDelay(event.response, now));
+            if (event.response.status === 429) {
+                const now = Date.now();
+                cool(selection.bucket, now + retryDelay(event.response, now));
+            }
+            const attempt = selection.attempt;
+            if (!attempt || matchingAttempt(event) !== attempt || attempt.stage !== "sent")
+                return;
+            if (event.response.status < 400 || event.response.status >= 500 || event.response.status === 429) {
+                attempts.delete(event.sessionID);
+                return;
+            }
+            return event.response.clone().json().catch(() => null).then((body) => {
+                if (matchingAttempt(event) !== attempt || attempt.stage !== "sent")
+                    return;
+                const error = body?.error ?? body;
+                if (error?.code === "model_not_found" && accountModelError(error.message, event.model)) {
+                    rejectModel(event.sessionID, attempt, selection.bucket);
+                }
+                else {
+                    attempts.delete(event.sessionID);
+                }
+            });
         },
         async handshake(event) {
             if (event.model.providerID !== integrationIDs.codex || event.kind !== "primary")
@@ -188,18 +248,10 @@ export function createSubscriptionRouter(settings, integrations) {
             const url = new URL(event.url);
             if (url.origin !== "wss://chatgpt.com" || url.pathname !== codexPath || url.username || url.password || url.search)
                 return;
-            for (const [id, attempt] of attempts) {
-                if (attempt.expires <= Date.now())
-                    attempts.delete(id);
-            }
-            const prior = attempts.get(event.sessionID);
-            if (prior) {
-                prior.stage = "ambiguous";
+            const attempt = beginAttempt(event, "ws");
+            if (!attempt)
                 return;
-            }
-            const attempt = { agent: event.agent, model: event.model, stage: "handshake", expires: Date.now() + 600_000 };
-            attempts.set(event.sessionID, attempt);
-            const selected = await select("codex", event.model);
+            const selected = await select("codex", event);
             if (attempts.get(event.sessionID) !== attempt || attempt.stage !== "handshake")
                 return;
             if (!selected?.account) {
@@ -220,7 +272,7 @@ export function createSubscriptionRouter(settings, integrations) {
             if (event.kind !== "primary")
                 return;
             const attempt = matchingAttempt(event);
-            if (!attempt?.bucket)
+            if (attempt?.transport !== "ws" || !attempt.bucket)
                 return;
             const frame = websocketFrame(event.frame);
             if (frame.type !== "response.create" || frame.generate === false)
@@ -231,7 +283,7 @@ export function createSubscriptionRouter(settings, integrations) {
             if (event.kind !== "primary")
                 return;
             const attempt = matchingAttempt(event);
-            if (!attempt?.bucket || !["sent", "created", "started"].includes(attempt.stage))
+            if (attempt?.transport !== "ws" || !attempt.bucket || !["sent", "created", "started"].includes(attempt.stage))
                 return;
             const frame = websocketFrame(event.frame);
             const responseID = frame.response?.id;
@@ -249,6 +301,10 @@ export function createSubscriptionRouter(settings, integrations) {
                     && (frame.status === 429 || frame.status_code === 429 || limits.has(error?.code) || limits.has(error?.type))) {
                     cool(attempt.bucket, Date.now() + (error?.code === "usage_limit_reached" ? 30 * 60_000 : 30_000));
                     attempt.stage = "limited";
+                }
+                else if (beforeOutput && !hasOutput && error?.code === "model_not_found"
+                    && accountModelError(error.message, event.model)) {
+                    rejectModel(event.sessionID, attempt, attempt.bucket);
                 }
                 else {
                     attempts.delete(event.sessionID);
@@ -270,16 +326,23 @@ export function createSubscriptionRouter(settings, integrations) {
         },
         async retry(event) {
             const attempt = matchingAttempt(event);
-            if (attempt?.stage !== "limited" || (!retryErrors.has(event.error.type) && event.error.status !== 429))
+            const stage = attempt?.stage;
+            if (stage === "limited") {
+                if (!retryErrors.has(event.error.type) && event.error.status !== 429)
+                    return;
+            }
+            else if (stage !== "unsupported" || !accountModelError(event.error.message, event.model)) {
                 return;
-            const alternative = await select("codex", event.model);
-            if (attempts.get(event.sessionID) !== attempt || attempt.stage !== "limited")
+            }
+            const alternative = await select("codex", event);
+            if (attempts.get(event.sessionID) !== attempt || attempt?.stage !== stage)
                 return;
             attempts.delete(event.sessionID);
             event.decision = alternative ? { retry: true, delay: 0 } : { retry: false };
         },
         forget(sessionID) {
             attempts.delete(sessionID);
+            rejectedModels.delete(sessionID);
         },
     };
 }
