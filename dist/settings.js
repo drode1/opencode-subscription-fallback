@@ -47,12 +47,12 @@ function validateOrder(value) {
 export function createPrioritySettings(storage) {
     return {
         async get(provider) {
-            const saved = await storage.read(storageKey(provider));
+            const saved = await storage.read(storageKey(provider), provider);
             return saved === undefined ? [] : validateOrder(saved);
         },
         async save(provider, order) {
             const key = storageKey(provider);
-            await storage.write(key, validateOrder(order));
+            await storage.write(key, validateOrder(order), provider);
         },
     };
 }

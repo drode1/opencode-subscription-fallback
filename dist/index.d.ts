@@ -2,6 +2,7 @@ import type { Integrations, RequestEvent, RetryEvent, WebSocketEvent } from "./s
 import type { SubscriptionProvider } from "./settings.js";
 interface Context {
     options: {
+        accountOrder?: Partial<Record<SubscriptionProvider, string[]>>;
         legacyCodexAccountOrder?: unknown;
         enabledProviders?: readonly SubscriptionProvider[];
     };
@@ -32,6 +33,7 @@ interface Context {
             }): Promise<{
                 order: readonly string[];
                 connected: readonly string[];
+                plans?: Record<string, string>;
                 ambiguousLegacy: boolean;
                 ready: boolean;
                 routing: boolean;
@@ -66,6 +68,6 @@ export { createPrioritySettings } from "./settings.js";
 export { editSubscriptionPriority } from "./settings-ui.js";
 declare const _default: {
     id: string;
-    setup(ctx: Context): Promise<(() => void) | undefined>;
+    setup(ctx: Context): Promise<() => void>;
 };
 export default _default;

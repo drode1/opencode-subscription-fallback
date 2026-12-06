@@ -66,6 +66,7 @@ export declare function accountDirectory(integrations: Integrations, provider: S
     byEmail: Map<string, Connection>;
     migrationLabels: string[];
 }>;
+export declare function codexPlan(credential: Credential | undefined): string | undefined;
 export declare function createSubscriptionRouter(settings: PrioritySettings, integrations: Integrations): {
     ready(provider: SubscriptionProvider, order: readonly string[], byEmail?: ReadonlyMap<string, Connection>): Promise<boolean>;
     request(event: RequestEvent): Promise<void>;

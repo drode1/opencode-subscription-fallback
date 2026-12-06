@@ -8,7 +8,7 @@ export const PriorityRpc = Rpc.define({
             input: { type: "object", properties: { provider }, required: ["provider"], additionalProperties: false },
             output: {
                 type: "object", properties: {
-                    order, connected: order, ambiguousLegacy: { type: "boolean" },
+                    order, connected: order, plans: { type: "object", additionalProperties: { type: "string" } }, ambiguousLegacy: { type: "boolean" },
                     ready: { type: "boolean" }, routing: { type: "boolean" },
                 },
                 required: ["order", "connected", "ambiguousLegacy", "ready", "routing"], additionalProperties: false,

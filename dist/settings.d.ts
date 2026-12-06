@@ -1,7 +1,7 @@
 export type SubscriptionProvider = "codex" | "go";
 export interface PriorityStorage {
-    read(key: string): Promise<unknown>;
-    write(key: string, value: readonly string[]): Promise<void>;
+    read(key: string, provider: SubscriptionProvider): Promise<unknown>;
+    write(key: string, value: readonly string[], provider: SubscriptionProvider): Promise<void>;
 }
 export interface PrioritySettings {
     get(provider: SubscriptionProvider): Promise<readonly string[]>;

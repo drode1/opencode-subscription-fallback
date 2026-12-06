@@ -57,16 +57,24 @@ export async function accountDirectory(integrations, provider) {
     }
     return { byEmail, migrationLabels };
 }
-function codexAccount(credential) {
-    let id = credential.metadata?.accountId ?? credential.metadata?.accountID;
+function authClaims(credential) {
     try {
         const payload = credential.access.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
-        id = JSON.parse(atob(payload))["https://api.openai.com/auth"]?.chatgpt_account_id ?? id;
+        return JSON.parse(atob(payload))["https://api.openai.com/auth"] ?? {};
     }
     catch {
-        // Older OpenCode credentials can carry the workspace ID only in metadata.
+        return {};
     }
+}
+function codexAccount(credential) {
+    const id = authClaims(credential).chatgpt_account_id ?? credential.metadata?.accountId ?? credential.metadata?.accountID;
     return typeof id === "string" && /^[a-zA-Z0-9_-]+$/.test(id) ? id : undefined;
+}
+export function codexPlan(credential) {
+    if (credential?.type !== "oauth")
+        return;
+    const name = authClaims(credential).chatgpt_plan_type ?? credential.metadata?.planType ?? credential.metadata?.plan_type;
+    return typeof name === "string" && /^[a-z][a-z0-9 -]{0,31}$/i.test(name) ? name : undefined;
 }
 function retryDelay(response, now) {
     const value = response.headers.get("retry-after");
