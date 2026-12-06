@@ -1,6 +1,6 @@
 # OpenCode Subscription Fallback
 
-Плагин `opencode-subscription-fallback` для OpenCode V2. Версия пакета: `0.4.1`. Плагин выбирает приоритетное сохранённое подключение Codex или OpenCode Go для нативного запроса модели. Модель, её вариант, глобально активное подключение и model fallback не меняются.
+Плагин `opencode-subscription-fallback` для OpenCode V2. Версия пакета: `0.4.2`. Плагин выбирает приоритетное сохранённое подключение Codex или OpenCode Go для нативного запроса модели. Модель, её вариант, глобально активное подключение и model fallback не меняются.
 
 ## Совместимость с Rune
 

@@ -41,23 +41,33 @@ test("Перетаскивание сохраняет порядок в opencode
   const source = readFileSync(new URL("../plugins/subscription-fallback/init.js", import.meta.url), "utf8");
   const ui={text:text=>text,col:(_,c)=>c,button:p=>p,dragItem:(p,c)=>({...p,c}),dropZone:(p,c)=>({...p,c})};
   Function("require","module",source)(id=>id==="@opencode/ui"?ui:{defineWindow:fn=>fn},module);
-  let slot; const session={serverId:"fixture",directory:"/project"};
+  let slot,panel,routed; const session={serverId:"fixture",directory:"/project"};
   let lang="en";const catalogs=Object.fromEntries(["en","ru"].map(l=>[l,JSON.parse(readFileSync("plugins/subscription-fallback/locales/"+l+".json","utf8"))]));
-  const services={Sessions:{Routed:()=>session},System:{Now:()=>1},I18n:{T:key=>catalogs[lang][key]},
+  routed=session; const services={Sessions:{Routed:()=>routed,Get:id=>id==="panel-session"?session:null},System:{Now:()=>1},I18n:{T:key=>catalogs[lang][key]},
     Server:{async RpcAsync(id,method,input,scope){
       assert.equal(id,"subscription-fallback-priority"); assert.deepEqual(scope,{server:"fixture",directory:"/project"});
       if(fail && method==="save")return {ok:false};
       return {ok:true,json:{output:await methods[method](input)}};
     }}};
   let ready;const loaded=new Promise(resolve=>{ready=resolve});
-  module.exports({GetService:name=>services[name],AddPanel:()=>({Refresh(){}}), AddCommand(){},AddSlot:spec=>(slot=spec,{Refresh(){ready()}})});
+  module.exports({GetService:name=>services[name],AddPanel:spec=>(panel=spec,{Refresh(){}}), AddCommand(){},AddSlot:spec=>(slot=spec,{Refresh(){ready()}})});
   const render=()=>slot.render({Handler:fn=>fn},{server:"fixture"});
-  render();await loaded; const group=render().filter(node=>node.group==="priority-go");
+  routed=null;
+  const panelRender=()=>panel.render({Handler:fn=>fn},{sessionId:"panel-session",directory:session.directory});
+  assert.match(JSON.stringify(panelRender()),/Loading/);
+  await loaded;
+  assert.match(JSON.stringify(panelRender()),/Codex/);
+  assert.equal(render(),null);
+  assert.match(JSON.stringify(panelRender()),/Codex/);
+  routed=session; const group=render().filter(node=>node.group==="priority-go");
   assert.equal(group.length,2);
   assert.match(JSON.stringify(render()),/Unknown plan/);lang="ru";assert.match(JSON.stringify(render()),/Тариф неизвестен/);
-  fail=true; await group[0].onDrop({data:"1",placement:"before"});
+  routed=null;
+  assert.equal(render(),null);
+  const panelGroup=panelRender().filter(node=>node.group==="priority-go");
+  fail=true; await panelGroup[0].onDrop({data:"1",placement:"before"});
   assert.deepEqual(JSON.parse(readFileSync(path)),initial);
-  fail=false; await group[0].onDrop({data:"1",placement:"before"});
+  fail=false; await panelGroup[0].onDrop({data:"1",placement:"before"});
   assert.deepEqual(JSON.parse(readFileSync(path)).plugins[0].options.accountOrder,{go:labels.toReversed()});
   assert.deepEqual((await methods.get({provider:"codex"})).order,labels);
   const event = { kind: "primary", model: { providerID: "opencode-go", id: "fixture" },

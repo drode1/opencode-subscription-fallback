@@ -3,5 +3,8 @@
   "loadError": "Could not load accounts. Retry",
   "saveError": "Order not saved. Refresh",
   "title": "Subscription priority",
-  "open": "Open subscription priority"
+  "open": "Open subscription priority",
+  "loading": "Loading accounts…",
+  "empty": "No provider has two connected accounts available.",
+  "noSession": "Session unavailable."
 }
