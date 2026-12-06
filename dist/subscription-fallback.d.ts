@@ -71,7 +71,7 @@ export declare function createSubscriptionRouter(settings: PrioritySettings, int
     request(event: RequestEvent): Promise<void>;
     response(event: RequestEvent & {
         response: Response;
-    }): Promise<void> | undefined;
+    }): Promise<void>;
     handshake(event: WebSocketEvent & {
         url: string;
         headers: Record<string, string>;

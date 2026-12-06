@@ -212,21 +212,34 @@ export function createSubscriptionRouter(settings, integrations) {
                 event.request.headers.set("chatgpt-account-id", selected.account);
             selections.set(event.request, { ...selected, attempt });
         },
-        response(event) {
+        async response(event) {
             const selection = selections.get(event.request);
             selections.delete(event.request);
             const provider = providerFor(event);
             if (!selection || !provider
-                || event.request.headers.get("authorization") !== selection.authorization)
+                || event.request.headers.get("authorization") !== selection.authorization
+                || (selection.account && event.request.headers.get("chatgpt-account-id") !== selection.account))
                 return;
+            const attempt = selection.attempt;
             if (event.response.status === 429) {
                 const now = Date.now();
                 cool(selection.bucket, now + retryDelay(event.response, now));
+                if (provider !== "codex")
+                    return;
+                const body = await event.response.clone().json().catch(() => null);
+                const error = body?.error ?? body;
+                const seconds = error?.resets_in_seconds;
+                if ((error?.type === "usage_limit_reached" || error?.code === "usage_limit_reached")
+                    && typeof seconds === "number" && seconds > 0 && Number.isSafeInteger(now + seconds * 1000)) {
+                    cool(selection.bucket, now + seconds * 1000);
+                }
+                if (attempt && matchingAttempt(event) === attempt && attempt.stage === "sent")
+                    attempt.stage = "limited";
+                return;
             }
-            const attempt = selection.attempt;
             if (!attempt || matchingAttempt(event) !== attempt || attempt.stage !== "sent")
                 return;
-            if (event.response.status < 400 || event.response.status >= 500 || event.response.status === 429) {
+            if (event.response.status < 400 || event.response.status >= 500) {
                 attempts.delete(event.sessionID);
                 return;
             }
