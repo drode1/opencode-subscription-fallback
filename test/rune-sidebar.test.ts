@@ -50,7 +50,7 @@ test("Перетаскивание сохраняет порядок в opencode
       return {ok:true,json:{output:await methods[method](input)}};
     }}};
   let ready;const loaded=new Promise(resolve=>{ready=resolve});
-  module.exports({GetService:name=>services[name],AddSlot:spec=>(slot=spec,{Refresh(){ready()}})});
+  module.exports({GetService:name=>services[name],AddPanel:()=>({Refresh(){}}), AddCommand(){},AddSlot:spec=>(slot=spec,{Refresh(){ready()}})});
   const render=()=>slot.render({Handler:fn=>fn},{server:"fixture"});
   render();await loaded; const group=render().filter(node=>node.group==="priority-go");
   assert.equal(group.length,2);

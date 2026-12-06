@@ -25,7 +25,7 @@ module.exports = plugin.defineWindow(ctx => {
       }))
       state.error = ""
     } catch { state.error = "loadError" }
-    finally { state.loading = false; state.at = clock.Now(); slot.Refresh() }
+    finally { state.loading = false; state.at = clock.Now(); refresh() }
   }
 
   async function drop(state, group, target, event) {
@@ -38,17 +38,18 @@ module.exports = plugin.defineWindow(ctx => {
     rows.splice(from, 1)
     rows.splice(rows.indexOf(target) + (event.placement === "after" ? 1 : 0), 0, moved)
     state.saving = true
-    slot.Refresh()
+    refresh()
     try {
       const result = await call(state.scope, "save", {provider:group.provider, order:rows})
       if (result?.saved !== true) throw Error()
       group.accounts = rows
       state.error = ""
     } catch { state.error = "saveError" }
-    finally { state.saving = false; slot.Refresh() }
+    finally { state.saving = false; refresh() }
   }
 
-  const slot = ctx.AddSlot({id:"priority", at:"sidebar.section", render(view, props) {
+  function refresh() { slot.Refresh(); panel.Refresh() }
+  function render(view, props) {
     const session = sessions.Routed()
     if (!session?.directory || session.serverId !== props.server) { page = null; return null }
     if (!page || page.scope.server !== props.server || page.scope.directory !== session.directory)
@@ -71,5 +72,11 @@ module.exports = plugin.defineWindow(ctx => {
     }
     if (state.error) nodes.push(ui.button({text:i18n.T(state.error),onPress:()=>load(state)}))
     return nodes.length ? ui.col({gap:4,pad:6},nodes) : null
+  }
+  const slot=ctx.AddSlot({id:"priority",at:"sidebar.section",render})
+  const panel=ctx.AddPanel({id:"priority",title:i18n.T("title"),pane:"side",render:(view,props)=>render(view,{server:sessions.Get(props.sessionId)?.serverId})})
+  ctx.AddCommand({id:"priority",title:i18n.T("open"),slash:{name:"subscription-priority"},requiresSession:true,run(){
+    const session=sessions.Routed()
+    if(session)ctx.GetService("Layout").OpenPanel("priority",{sessionId:session.id,mode:"select",pane:"side"})
   }})
 })

@@ -1,5 +1,7 @@
 {
   "unknownPlan": "Unknown plan",
   "loadError": "Could not load accounts. Retry",
-  "saveError": "Order not saved. Refresh"
+  "saveError": "Order not saved. Refresh",
+  "title": "Subscription priority",
+  "open": "Open subscription priority"
 }
