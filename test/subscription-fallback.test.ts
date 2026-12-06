@@ -1,0 +1,294 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createPrioritySettings, migrateLegacyOrder } from "../dist/settings.js";
+import { accountDirectory, createSubscriptionRouter } from "../dist/subscription-fallback.js";
+
+const alpha = "same@one.invalid";
+const beta = "same@two.invalid";
+const goUrl = "https://opencode.ai/inference/go/openai/v1/chat/completions";
+
+function event(url = goUrl, providerID = "opencode-go", kind = "primary") {
+  return {
+    kind,
+    model: { providerID, id: "fixture-model", variant: "max" },
+    request: new Request(url, {
+      method: "POST",
+      body: "immutable model request",
+      headers: { authorization: "Bearer native", "x-opencode-session": "fixture" },
+    }),
+  };
+}
+
+async function fixture(oauth = (credential) => credential) {
+  const state = new Map();
+  const settings = createPrioritySettings({
+    async read(key) { return state.get(key); },
+    async write(key, value) { state.set(key, value); },
+  });
+  await settings.save("go", [alpha, beta]);
+  await settings.save("codex", [alpha, beta]);
+  const accounts = [alpha, beta].map((label, id) => ({ label, id: String(id), type: "credential" }));
+  const integrations = {
+    async get({ integrationID }) {
+      return { data: { connections: accounts.map((row) => ({
+        ...row, method: integrationID === "openai" ? "oauth" : "key",
+      })) } };
+    },
+    connection: {
+      async resolve(row) {
+        return row.method === "key"
+          ? { type: "key", key: `go-${row.id}` }
+          : oauth({ type: "oauth", methodID: "chatgpt-browser", access: `codex-${row.id}`,
+            expires: Date.now() + 10000, metadata: { accountId: `account-${row.id}` } });
+      },
+    },
+  };
+  return createSubscriptionRouter(settings, integrations);
+}
+
+test("Исключение дубликата из TUI не делает короткую метку однозначной для миграции", async () => {
+  const integrations = {
+    async get() {
+      return { data: { connections: [alpha, alpha, beta].map((label, id) => ({
+        label, id: String(id), type: "credential", method: "oauth",
+      })) } };
+    },
+  };
+  const { byEmail, migrationLabels } = await accountDirectory(integrations, "codex");
+  assert.deepEqual([...byEmail.values()].map(({ label }) => label), [beta]);
+  assert.equal(migrateLegacyOrder(["same"], migrationLabels), undefined);
+  assert.equal(migrateLegacyOrder([alpha], migrationLabels), undefined);
+  assert.deepEqual(migrateLegacyOrder([beta], migrationLabels), [beta]);
+});
+
+test("Точная короткая метка требует ручного выбора полного email", async () => {
+  const full = "primary@example.invalid";
+  const integrations = {
+    async get() {
+      return { data: { connections: [" Primary ", full].map((label, id) => ({
+        label, id: String(id), type: "credential", method: "oauth",
+      })) } };
+    },
+  };
+  const { byEmail, migrationLabels } = await accountDirectory(integrations, "codex");
+  assert.deepEqual([...byEmail.values()].map(({ label }) => label), [full]);
+  assert.equal(migrateLegacyOrder(["primary"], migrationLabels), undefined);
+  assert.equal(migrateLegacyOrder(["primary"], ["primary"]), undefined);
+  assert.deepEqual(migrateLegacyOrder([full], migrationLabels), [full]);
+});
+
+test("Готовность и маршрутизация одинаково отклоняют непригодный Codex OAuth", async () => {
+  const url = "https://chatgpt.com/backend-api/codex/responses";
+  for (const invalid of [
+    { expires: 0 },
+    { methodID: "chatgpt-token-sharing" },
+    { access: "" },
+    { metadata: { accountId: "invalid id" } },
+  ]) {
+    const router = await fixture((credential) => ({ ...credential, ...invalid }));
+    assert.equal(await router.ready("codex", [alpha, beta]), false);
+    const request = event(url, "openai");
+    await router.request(request);
+    assert.equal(request.request.headers.get("authorization"), "Bearer native");
+  }
+  assert.equal(await (await fixture()).ready("codex", [alpha, beta]), true);
+});
+
+test("Две метки одного Codex OAuth-аккаунта не считаются резервом", async () => {
+  const router = await fixture((credential) => ({ ...credential, metadata: { accountId: "same-account" } }));
+  assert.equal(await router.ready("codex", [alpha, beta]), false);
+  const codex = () => event("https://chatgpt.com/backend-api/codex/responses", "openai");
+  const first = codex();
+  await router.request(first);
+  assert.equal(first.request.headers.get("authorization"), "Bearer codex-0");
+  router.response({ ...first, response: new Response(null, { status: 429 }) });
+  const next = codex();
+  await router.request(next);
+  assert.equal(next.request.headers.get("authorization"), "Bearer native");
+});
+
+test("Параллельный и запоздалый 429 охлаждает только аккаунт исходного Request", async () => {
+  const router = await fixture();
+  const first = event();
+  const late = event();
+  await Promise.all([router.request(first), router.request(late)]);
+  assert.equal(first.request.headers.get("authorization"), "Bearer go-0");
+  assert.equal(late.request.headers.get("authorization"), "Bearer go-0");
+  const unaffiliated = event();
+  router.response({ ...unaffiliated, response: new Response(null, { status: 429 }) });
+  const unaffected = event();
+  await router.request(unaffected);
+  assert.equal(unaffected.request.headers.get("authorization"), "Bearer go-0");
+
+  router.response({ ...first, response: new Response(null, { status: 429 }) });
+  const next = event();
+  await router.request(next);
+  assert.equal(next.request.headers.get("authorization"), "Bearer go-1");
+  router.response({ ...late, response: new Response(null, { status: 429 }) });
+  const another = event();
+  await router.request(another);
+  assert.equal(another.request.headers.get("authorization"), "Bearer go-1");
+  assert.equal(another.request.headers.get("x-opencode-session"), "fixture");
+  assert.equal(await another.request.text(), "immutable model request");
+  assert.deepEqual(another.model, { providerID: "opencode-go", id: "fixture-model", variant: "max" });
+});
+
+test("HTTP-маршрут не подставляет учётные данные в чужой URL или служебный запрос", async () => {
+  const router = await fixture();
+  for (const item of [
+    event("https://opencode.ai.invalid/inference/go/openai/v1/chat/completions"),
+    event("http://opencode.ai/inference/go/openai/v1/chat/completions"),
+    event("https://opencode.ai/inference/go/v1/usage"),
+    event(goUrl, "other"),
+    event(goUrl, "opencode-go", "title"),
+  ]) {
+    await router.request(item);
+    assert.equal(item.request.headers.get("authorization"), "Bearer native");
+  }
+});
+
+test("Штатный повтор после Retry-After использует резервное подключение", async (context) => {
+  let now = Date.now();
+  context.mock.method(Date, "now", () => now);
+  const router = await fixture();
+  const first = event();
+  await router.request(first);
+  router.response({
+    ...first,
+    response: new Response(null, { status: 429, headers: { "retry-after": "2" } }),
+  });
+  now += 2100;
+  const retry = event();
+  await router.request(retry);
+  assert.equal(retry.request.headers.get("authorization"), "Bearer go-1");
+});
+
+test("Codex меняет OAuth и account id вместе, лимит Go его не затрагивает", async () => {
+  const router = await fixture();
+  const go = event();
+  await router.request(go);
+  router.response({ ...go, response: new Response(null, { status: 429 }) });
+  const codex = event("https://chatgpt.com/backend-api/codex/responses", "openai");
+  await router.request(codex);
+  assert.equal(codex.request.headers.get("authorization"), "Bearer codex-0");
+  assert.equal(codex.request.headers.get("chatgpt-account-id"), "account-0");
+  router.response({ ...codex, response: new Response(null, { status: 429 }) });
+  const retry = event("https://chatgpt.com/backend-api/codex/responses", "openai");
+  await router.request(retry);
+  assert.equal(retry.request.headers.get("authorization"), "Bearer codex-1");
+  assert.equal(retry.request.headers.get("chatgpt-account-id"), "account-1");
+});
+
+test("Миграция короткой метки требует единственного полного совпадения", () => {
+  assert.equal(migrateLegacyOrder(["same"], [alpha, beta]), undefined);
+  assert.deepEqual(migrateLegacyOrder(["same", "other@one.invalid"], [alpha, "other@one.invalid"]), [
+    alpha, "other@one.invalid",
+  ]);
+  assert.deepEqual(migrateLegacyOrder([beta, alpha], [alpha, beta]), [beta, alpha]);
+  assert.equal(migrateLegacyOrder(["unknown"], [alpha]), undefined);
+});
+
+test("Codex WebSocket повторяет отказавший primary с резервным аккаунтом", async () => {
+  const router = await fixture();
+  const model = { providerID: "openai", id: "fixture-model", variant: "high" };
+  const context = { sessionID: "first", agent: "build", kind: "primary", model };
+  const handshake = () => ({
+    ...context, url: "wss://chatgpt.com/backend-api/codex/responses",
+    headers: { Authorization: "Bearer native" },
+  });
+  const initial = handshake();
+  await router.handshake(initial);
+  assert.equal(initial.headers.authorization, "Bearer codex-0");
+  router.send({ ...context, frame: JSON.stringify({ type: "response.create", model: model.id }) });
+  router.receive({ ...context, kind: "title", frame: JSON.stringify({ type: "error", status: 429 }) });
+  const unrelated = {
+    ...context, sessionID: "another", attempt: 1,
+    error: { type: "provider.rate-limit", status: 429 },
+    decision: { retry: false },
+  };
+  await router.retry(unrelated);
+  assert.deepEqual(unrelated.decision, { retry: false });
+  router.receive({ ...context, frame: JSON.stringify({ type: "error", status: 429, error: { code: "usage_limit_reached" } }) });
+  const retry = { ...unrelated, sessionID: context.sessionID };
+  await router.retry(retry);
+  assert.deepEqual(retry.decision, { retry: true, delay: 0 });
+  const reserve = handshake();
+  await router.handshake(reserve);
+  assert.equal(reserve.headers.authorization, "Bearer codex-1");
+  assert.equal(reserve.headers["chatgpt-account-id"], "account-1");
+  assert.notEqual(reserve.headers["x-client-request-id"], initial.headers["x-client-request-id"]);
+  assert.deepEqual(reserve.model, initial.model);
+});
+
+test("Codex WebSocket повторяет подтверждённый лимит своего ответа только до вывода", async (context) => {
+  for (const [name, frames, output, shouldRetry] of [
+    ["после response.created", [], [], true],
+    ["после запоздалого отказа другого ответа", [
+      { type: "response.failed", response: { id: "old", error: { code: "usage_limit_reached" }, output: [] } },
+    ], [], true],
+    ["после начала tool call", [
+      { type: "response.output_item.added", item: { type: "function_call" } },
+    ], [], false],
+    ["после текстовой дельты", [
+      { type: "response.output_text.delta", delta: "partial output" },
+    ], [], false],
+    ["при выводе в самом кадре отказа", [], [{ type: "message" }], false],
+  ]) {
+    await context.test(name, async () => {
+      const router = await fixture();
+      const route = {
+        sessionID: "created", agent: "build", kind: "primary",
+        model: { providerID: "openai", id: "fixture-model", variant: "high" },
+      };
+      const handshake = () => ({
+        ...route, url: "wss://chatgpt.com/backend-api/codex/responses",
+        headers: { authorization: "Bearer native" },
+      });
+      const retry = () => ({ ...route, error: { type: "provider.rate-limit", status: 429 }, decision: { retry: false } });
+      const receive = (frame) => router.receive({ ...route, frame: JSON.stringify(frame) });
+      await router.handshake(handshake());
+      router.send({ ...route, frame: JSON.stringify({ type: "response.create", model: route.model.id }) });
+      receive({ type: "response.created", response: { id: "current", output: [] } });
+      for (const frame of frames) {
+        receive(frame);
+        if (frame.type === "response.failed") {
+          const stale = retry();
+          await router.retry(stale);
+          assert.deepEqual(stale.decision, { retry: false });
+        }
+      }
+      receive({ type: "response.failed", response: { id: "current", error: { code: "usage_limit_reached" }, output } });
+      const next = retry();
+      await router.retry(next);
+      assert.deepEqual(next.decision, shouldRetry ? { retry: true, delay: 0 } : { retry: false });
+      const reserve = handshake();
+      await router.handshake(reserve);
+      assert.equal(reserve.headers.authorization, shouldRetry ? "Bearer codex-1" : "Bearer codex-0");
+    });
+  }
+});
+
+test("Пересекающиеся попытки одной сессии не переключают чужой запрос по запоздалому лимиту", async () => {
+  const router = await fixture();
+  const context = {
+    sessionID: "overlap", agent: "build", kind: "primary",
+    model: { providerID: "openai", id: "fixture-model", variant: "high" },
+  };
+  const handshake = (sessionID = context.sessionID) => ({
+    ...context, sessionID, url: "wss://chatgpt.com/backend-api/codex/responses",
+    headers: { authorization: "Bearer native" },
+  });
+  const first = handshake();
+  await router.handshake(first);
+  router.send({ ...context, frame: JSON.stringify({ type: "response.create", model: context.model.id }) });
+  const overlapping = handshake();
+  await router.handshake(overlapping);
+  assert.equal(overlapping.headers.authorization, "Bearer native");
+  router.receive({ ...context, frame: JSON.stringify({ type: "error", status: 429 }) });
+  const retry = { ...context, error: { type: "provider.rate-limit", status: 429 }, decision: { retry: false } };
+  await router.retry(retry);
+  assert.deepEqual(retry.decision, { retry: false });
+  const other = handshake("independent");
+  await router.handshake(other);
+  assert.equal(other.headers.authorization, "Bearer codex-0");
+});
