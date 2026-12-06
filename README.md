@@ -1,10 +1,10 @@
 # OpenCode Subscription Fallback
 
-Плагин `opencode-subscription-fallback` для OpenCode V2. Версия пакета: `0.2.0`. Плагин выбирает приоритетное сохранённое подключение Codex или OpenCode Go для нативного запроса модели. Модель, её вариант, глобально активное подключение и model fallback не меняются.
+Плагин `opencode-subscription-fallback` для OpenCode V2. Версия пакета: `0.3.0`. Плагин выбирает приоритетное сохранённое подключение Codex или OpenCode Go для нативного запроса модели. Модель, её вариант, глобально активное подключение и model fallback не меняются.
 
 ## Совместимость с Rune
 
-Версия `0.2.0` работает только с OpenCode 2.x. Порт в Lane A невозможен на контракте Rune 1.19. Проверенная ревизия Rune: `7939c5a66431`. Источники: [архитектура и границы Lane A/B](https://github.com/anomalyco/opencode-rune/blob/7939c5a66431cc79db94c6ac9cd72071d1ff28d9/ARCHITECTURE.md), [руководство по плагинам](https://github.com/anomalyco/opencode-rune/blob/7939c5a66431cc79db94c6ac9cd72071d1ff28d9/crates/opencode-plugin-spec/docs/writing-a-plugin.md), [контракт 1.19](https://github.com/anomalyco/opencode-rune/blob/7939c5a66431cc79db94c6ac9cd72071d1ff28d9/crates/opencode-plugin-spec/contract.json).
+Серверный fallback работает только с OpenCode 2.x. Порт в Lane A невозможен на контракте Rune 1.19. В Rune доступна боковая панель порядка подписок: она показывает замаскированный список, меняет порядок и сохраняет его через RPC серверного плагина, но не перехватывает нативный запрос и не меняет глобально активное подключение. Проверенная ревизия Rune: `7939c5a66431`. Источники: [архитектура и границы Lane A/B](https://github.com/anomalyco/opencode-rune/blob/7939c5a66431cc79db94c6ac9cd72071d1ff28d9/ARCHITECTURE.md), [руководство по плагинам](https://github.com/anomalyco/opencode-rune/blob/7939c5a66431cc79db94c6ac9cd72071d1ff28d9/crates/opencode-plugin-spec/docs/writing-a-plugin.md), [контракт 1.19](https://github.com/anomalyco/opencode-rune/blob/7939c5a66431cc79db94c6ac9cd72071d1ff28d9/crates/opencode-plugin-spec/contract.json).
 
 В OpenCode 2.x плагин использует `ctx.integration` и серверные хуки `http.request`, `http.response` и `retry`. В Rune `Http` отправляет собственные запросы плагина. `Server.RequestAsync` вызывает API подключённого сервера. Ни один из них не перехватывает нативный запрос сервера к модели. `Server.OnEvent` уведомляет о событиях, но не позволяет выбрать OAuth-подключение перед отправкой или разрешить повтор после `429`.
 
