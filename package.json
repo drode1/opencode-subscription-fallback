@@ -21,12 +21,11 @@
     "node": ">=22.18.0"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "bundle": "tsc -p tsconfig.json",
     "test": "node --test test/settings.test.ts test/subscription-fallback.test.ts test/rune-sidebar.test.ts",
     "version:check": "bash .deploy/validate-versions.sh",
     "version:bump": "bash .deploy/bump-version.sh",
-    "check": "npm run build && npm test && npm run version:check",
-    "prepack": "npm run build"
+    "check": "npm run bundle && npm test && npm run version:check"
   },
   "devDependencies": {
     "typescript": "5.9.3"
