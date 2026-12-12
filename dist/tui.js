@@ -2,7 +2,7 @@ import { Plugin } from "@opencode/plugin/tui";
 import { PriorityRpc } from "./rpc.js";
 import { editSubscriptionPriority } from "./settings-ui.js";
 export default Plugin.define({
-    id: "local.opencode-subscription-fallback-tui",
+    id: "subscription-fallback-tui",
     setup(ctx) {
         const dialog = { select: (title, options) => ctx.ui.dialog.select({ title, options }) };
         ctx.keymap.layer(() => ({

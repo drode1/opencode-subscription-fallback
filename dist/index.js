@@ -6,7 +6,7 @@ import { PriorityRpc } from "./rpc.js";
 export { createPrioritySettings } from "./settings.js";
 export { editSubscriptionPriority } from "./settings-ui.js";
 export default {
-    id: "local.opencode-subscription-fallback",
+    id: "subscription-fallback",
     async setup(ctx) {
         const settings = createPrioritySettings({
             read: async (key, provider) => (await readConfigOrder(provider)) ?? ctx.options.accountOrder?.[provider] ?? ctx.storage.get(key),
