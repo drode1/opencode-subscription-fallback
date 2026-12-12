@@ -22,7 +22,10 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "npm run build && node --test test/settings.test.ts test/subscription-fallback.test.ts test/rune-sidebar.test.ts",
+    "test": "node --test test/settings.test.ts test/subscription-fallback.test.ts test/rune-sidebar.test.ts",
+    "version:check": "bash .deploy/validate-versions.sh",
+    "version:bump": "bash .deploy/bump-version.sh",
+    "check": "npm run build && npm test && npm run version:check",
     "prepack": "npm run build"
   },
   "devDependencies": {
