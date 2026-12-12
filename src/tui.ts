@@ -29,7 +29,7 @@ interface TuiContext {
 }
 
 export default Plugin.define({
-  id: "local.opencode-subscription-fallback-tui",
+  id: "subscription-fallback-tui",
   setup(ctx: TuiContext) {
     const dialog: PriorityDialog = { select: (title, options) => ctx.ui.dialog.select({ title, options }) };
     ctx.keymap.layer(() => ({
