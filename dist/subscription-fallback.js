@@ -1,0 +1,372 @@
+import { accountKey, emailKey } from "./settings.js";
+const integrationIDs = { codex: "openai", go: "opencode-go" };
+const goPaths = new Set([
+    "/inference/go/v1/chat/completions",
+    "/inference/go/v1/messages",
+    "/inference/go/openai/v1/chat/completions",
+    "/inference/go/openai/v1/responses",
+    "/inference/go/anthropic/v1/messages",
+]);
+const codexPath = "/backend-api/codex/responses";
+const limits = new Set(["usage_limit_reached", "rate_limit_exceeded", "insufficient_quota"]);
+const retryErrors = new Set(["provider.rate-limit", "provider.quota", "provider.chatgpt-limit", "provider.chatgpt-workspace-limit"]);
+function accountModelError(message, model) {
+    return typeof message === "string"
+        && message.trim().replace(/\.$/, "") === `The '${model.id}' model is not supported when using Codex with a ChatGPT account`;
+}
+function providerFor(event) {
+    if (event.kind !== "primary" || event.request.method !== "POST")
+        return;
+    const url = new URL(event.request.url);
+    if (url.username || url.password || url.search)
+        return;
+    if (event.model.providerID === integrationIDs.go && url.origin === "https://opencode.ai" && goPaths.has(url.pathname)) {
+        return "go";
+    }
+    if (event.model.providerID === integrationIDs.codex && url.origin === "https://chatgpt.com"
+        && url.pathname === codexPath) {
+        return "codex";
+    }
+}
+export async function accountDirectory(integrations, provider) {
+    if (provider !== "codex" && provider !== "go" && !/^provider:[a-zA-Z0-9_.-]+$/.test(provider))
+        throw Error("Неизвестный провайдер подписки.");
+    const { data } = await integrations.get({ integrationID: provider === "codex" || provider === "go" ? integrationIDs[provider] : provider.slice(9) });
+    const methods = provider === "codex" ? "oauth" : "key";
+    const matching = new Map();
+    const migrationLabels = [];
+    for (const connection of data.connections) {
+        if (connection.type !== "credential" || connection.status?.status === "needs_auth"
+            || (!provider.startsWith("provider:") && connection.method !== undefined && connection.method !== methods)
+            || typeof connection.label !== "string")
+            continue;
+        migrationLabels.push(connection.label);
+        let email;
+        try {
+            email = accountKey(provider, connection.label);
+        }
+        catch {
+            continue;
+        }
+        const group = matching.get(email) ?? [];
+        group.push(connection);
+        matching.set(email, group);
+    }
+    const byEmail = new Map();
+    for (const [email, connections] of matching) {
+        if (connections.length === 1)
+            byEmail.set(email, connections[0]);
+    }
+    return { byEmail, migrationLabels };
+}
+function authClaims(credential) {
+    try {
+        const payload = credential.access.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+        return JSON.parse(atob(payload))["https://api.openai.com/auth"] ?? {};
+    }
+    catch {
+        return {};
+    }
+}
+function codexAccount(credential) {
+    const id = authClaims(credential).chatgpt_account_id ?? credential.metadata?.accountId ?? credential.metadata?.accountID;
+    return typeof id === "string" && /^[a-zA-Z0-9_-]+$/.test(id) ? id : undefined;
+}
+export function codexPlan(credential) {
+    if (credential?.type !== "oauth")
+        return;
+    const name = authClaims(credential).chatgpt_plan_type ?? credential.metadata?.planType ?? credential.metadata?.plan_type;
+    return typeof name === "string" && /^[a-z][a-z0-9 -]{0,31}$/i.test(name) ? name : undefined;
+}
+export const minimumCooldown = 30 * 60_000;
+export function retryDelay(response, now) {
+    const value = response.headers.get("retry-after");
+    if (!value)
+        return minimumCooldown;
+    const delay = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - now;
+    // The next native attempt may run after the full Retry-After delay.
+    return Number.isFinite(delay) ? Math.max(minimumCooldown, delay + 30_000) : minimumCooldown;
+}
+export function createSubscriptionRouter(settings, integrations) {
+    const cooldowns = new Map();
+    const selections = new WeakMap();
+    const attempts = new Map();
+    const rejectedModels = new Map();
+    async function resolve(provider, connection) {
+        const credential = await integrations.connection.resolve(connection).catch(() => undefined);
+        if (!credential)
+            return;
+        let token;
+        let account;
+        if (provider === "go" && credential.type === "key") {
+            token = credential.key;
+        }
+        else if (provider === "codex" && credential.type === "oauth"
+            && (credential.methodID === "chatgpt-browser" || credential.methodID === "chatgpt-headless")
+            && Number.isFinite(credential.expires) && credential.expires > Date.now()) {
+            account = codexAccount(credential);
+            if (!account)
+                return;
+            token = credential.access;
+        }
+        else {
+            return;
+        }
+        if (typeof token !== "string" || !/^[\x21-\x7e]+$/.test(token))
+            return;
+        return { authorization: `Bearer ${token}`, account };
+    }
+    function modelKey(bucket, model) {
+        return JSON.stringify([bucket, model.id]);
+    }
+    async function select(provider, { model, sessionID }) {
+        const order = await settings.get(provider).catch(() => []);
+        if (!order.length)
+            return;
+        const accounts = await accountDirectory(integrations, provider).catch(() => undefined);
+        if (!accounts)
+            return;
+        for (const [key, until] of cooldowns) {
+            if (until <= Date.now())
+                cooldowns.delete(key);
+        }
+        const pool = provider === "codex" && model.id.endsWith("-spark") ? "spark" : "default";
+        for (const email of order) {
+            const connection = accounts.byEmail.get(emailKey(email));
+            if (!connection)
+                continue;
+            const credential = await resolve(provider, connection);
+            if (!credential)
+                continue;
+            const bucket = `${provider}:${pool}:${credential.account ?? connection.id}`;
+            if (!cooldowns.has(bucket) && !rejectedModels.get(sessionID)?.has(modelKey(bucket, model))) {
+                return { bucket, ...credential };
+            }
+        }
+    }
+    function cool(bucket, until) {
+        cooldowns.set(bucket, Math.max(until, cooldowns.get(bucket) ?? 0));
+    }
+    function matchingAttempt(event) {
+        const attempt = attempts.get(event.sessionID);
+        if (attempt && attempt.agent === event.agent && attempt.expires > Date.now()
+            && attempt.model.providerID === event.model.providerID && attempt.model.id === event.model.id
+            && (attempt.model.variant ?? "default") === (event.model.variant ?? "default"))
+            return attempt;
+    }
+    function beginAttempt(event, transport) {
+        const now = Date.now();
+        for (const [id, attempt] of attempts) {
+            if (attempt.expires <= now) {
+                attempts.delete(id);
+                rejectedModels.delete(id);
+            }
+        }
+        const prior = attempts.get(event.sessionID);
+        if (prior) {
+            prior.stage = "ambiguous";
+            return;
+        }
+        const attempt = {
+            agent: event.agent, model: { ...event.model }, transport,
+            stage: transport === "http" ? "sent" : "handshake", expires: now + 600_000,
+        };
+        attempts.set(event.sessionID, attempt);
+        return attempt;
+    }
+    function rejectModel(sessionID, attempt, bucket) {
+        const rejected = rejectedModels.get(sessionID) ?? new Set();
+        rejected.add(modelKey(bucket, attempt.model));
+        rejectedModels.set(sessionID, rejected);
+        attempt.stage = "unsupported";
+    }
+    function websocketFrame(frame) {
+        try {
+            return JSON.parse(frame) ?? {};
+        }
+        catch {
+            return {};
+        }
+    }
+    return {
+        async ready(provider, order, byEmail) {
+            if (order.length < 2)
+                return false;
+            const accounts = byEmail ?? (await accountDirectory(integrations, provider).catch(() => undefined))?.byEmail;
+            if (!accounts)
+                return false;
+            const distinct = new Set();
+            for (const email of order) {
+                const connection = accounts.get(emailKey(email));
+                if (!connection)
+                    return false;
+                const credential = await resolve(provider, connection);
+                if (!credential)
+                    return false;
+                distinct.add(credential.account ?? connection.id);
+            }
+            return distinct.size >= 2;
+        },
+        async request(event) {
+            const provider = providerFor(event);
+            if (!provider || !event.request.headers.get("authorization")?.startsWith("Bearer "))
+                return;
+            const attempt = provider === "codex" && event.sessionID ? beginAttempt(event, "http") : undefined;
+            const selected = await select(provider, event);
+            if (!selected) {
+                if (attempt && attempts.get(event.sessionID) === attempt && attempt.stage === "sent")
+                    attempts.delete(event.sessionID);
+                return;
+            }
+            event.request.headers.set("authorization", selected.authorization);
+            if (selected.account)
+                event.request.headers.set("chatgpt-account-id", selected.account);
+            selections.set(event.request, { ...selected, attempt });
+        },
+        async response(event) {
+            const selection = selections.get(event.request);
+            selections.delete(event.request);
+            const provider = providerFor(event);
+            if (!selection || !provider
+                || event.request.headers.get("authorization") !== selection.authorization
+                || (selection.account && event.request.headers.get("chatgpt-account-id") !== selection.account))
+                return;
+            const attempt = selection.attempt;
+            if (event.response.status === 429) {
+                const now = Date.now();
+                cool(selection.bucket, now + retryDelay(event.response, now));
+                if (provider !== "codex")
+                    return;
+                const body = await event.response.clone().json().catch(() => null);
+                const error = body?.error ?? body;
+                const seconds = error?.resets_in_seconds;
+                if ((error?.type === "usage_limit_reached" || error?.code === "usage_limit_reached")
+                    && typeof seconds === "number" && seconds > 0 && Number.isSafeInteger(now + seconds * 1000)) {
+                    cool(selection.bucket, now + seconds * 1000);
+                }
+                if (attempt && matchingAttempt(event) === attempt && attempt.stage === "sent")
+                    attempt.stage = "limited";
+                return;
+            }
+            if (!attempt || matchingAttempt(event) !== attempt || attempt.stage !== "sent")
+                return;
+            if (event.response.status < 400 || event.response.status >= 500) {
+                attempts.delete(event.sessionID);
+                return;
+            }
+            return event.response.clone().json().catch(() => null).then((body) => {
+                if (matchingAttempt(event) !== attempt || attempt.stage !== "sent")
+                    return;
+                const error = body?.error ?? body;
+                if (error?.code === "model_not_found" && accountModelError(error.message, event.model)) {
+                    rejectModel(event.sessionID, attempt, selection.bucket);
+                }
+                else {
+                    attempts.delete(event.sessionID);
+                }
+            });
+        },
+        async handshake(event) {
+            if (event.model.providerID !== integrationIDs.codex || event.kind !== "primary")
+                return;
+            const url = new URL(event.url);
+            if (url.origin !== "wss://chatgpt.com" || url.pathname !== codexPath || url.username || url.password || url.search)
+                return;
+            const attempt = beginAttempt(event, "ws");
+            if (!attempt)
+                return;
+            const selected = await select("codex", event);
+            if (attempts.get(event.sessionID) !== attempt || attempt.stage !== "handshake")
+                return;
+            if (!selected?.account) {
+                attempts.delete(event.sessionID);
+                return;
+            }
+            attempt.bucket = selected.bucket;
+            for (const name of Object.keys(event.headers)) {
+                if (["authorization", "chatgpt-account-id", "x-client-request-id"].includes(name.toLowerCase()))
+                    delete event.headers[name];
+            }
+            event.headers.authorization = selected.authorization;
+            event.headers["chatgpt-account-id"] = selected.account;
+            // Changing the handshake headers makes OpenCode open a new socket before sending this request.
+            event.headers["x-client-request-id"] = crypto.randomUUID();
+        },
+        send(event) {
+            if (event.kind !== "primary")
+                return;
+            const attempt = matchingAttempt(event);
+            if (attempt?.transport !== "ws" || !attempt.bucket)
+                return;
+            const frame = websocketFrame(event.frame);
+            if (frame.type !== "response.create" || frame.generate === false)
+                return;
+            attempt.stage = attempt.stage === "handshake" && frame.model === event.model.id ? "sent" : "ambiguous";
+        },
+        receive(event) {
+            if (event.kind !== "primary")
+                return;
+            const attempt = matchingAttempt(event);
+            if (attempt?.transport !== "ws" || !attempt.bucket || !["sent", "created", "started"].includes(attempt.stage))
+                return;
+            const frame = websocketFrame(event.frame);
+            const responseID = frame.response?.id;
+            if (attempt.responseID && typeof responseID === "string" && responseID !== attempt.responseID)
+                return;
+            const hasOutput = Array.isArray(frame.response?.output) && frame.response.output.length > 0;
+            if (frame.type === "response.completed" || frame.type === "response.done") {
+                attempts.delete(event.sessionID);
+            }
+            else if (frame.type === "error" || frame.type === "response.failed") {
+                const error = frame.error ?? frame.response?.error;
+                const beforeOutput = attempt.stage === "sent" || (attempt.stage === "created"
+                    && frame.type === "response.failed" && responseID === attempt.responseID);
+                if (beforeOutput && !hasOutput
+                    && (frame.status === 429 || frame.status_code === 429 || limits.has(error?.code) || limits.has(error?.type))) {
+                    cool(attempt.bucket, Date.now() + Math.max(minimumCooldown, Number.isSafeInteger(error?.resets_in_seconds) ? error.resets_in_seconds * 1000 : 0));
+                    attempt.stage = "limited";
+                }
+                else if (beforeOutput && !hasOutput && error?.code === "model_not_found"
+                    && accountModelError(error.message, event.model)) {
+                    rejectModel(event.sessionID, attempt, attempt.bucket);
+                }
+                else {
+                    attempts.delete(event.sessionID);
+                }
+            }
+            else if (frame.type === "response.created" || frame.type === "response.in_progress") {
+                if (!hasOutput && typeof responseID === "string" && responseID && attempt.stage !== "started") {
+                    attempt.responseID = responseID;
+                    attempt.stage = "created";
+                }
+                else {
+                    attempt.stage = "started";
+                }
+            }
+            else if (typeof frame.type === "string" && frame.type.startsWith("response.")) {
+                // Output events include tool calls and reasoning, not just visible text.
+                attempt.stage = "started";
+            }
+        },
+        async retry(event) {
+            const attempt = matchingAttempt(event);
+            const stage = attempt?.stage;
+            if (stage === "limited") {
+                if (!retryErrors.has(event.error.type) && event.error.status !== 429)
+                    return;
+            }
+            else if (stage !== "unsupported" || !accountModelError(event.error.message, event.model)) {
+                return;
+            }
+            const alternative = await select("codex", event);
+            if (attempts.get(event.sessionID) !== attempt || attempt?.stage !== stage)
+                return;
+            attempts.delete(event.sessionID);
+            event.decision = alternative ? { retry: true, delay: 0 } : { retry: false };
+        },
+        forget(sessionID) {
+            attempts.delete(sessionID);
+            rejectedModels.delete(sessionID);
+        },
+    };
+}
