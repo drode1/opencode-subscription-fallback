@@ -1,5 +1,5 @@
 id = "subscription-fallback"
 name = "Subscription Fallback"
-version = "0.5.3"
+version = "0.5.4"
 contract = "1.19"
 description = "Порядок аккаунтов и переключение при лимитах"
