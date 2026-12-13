@@ -50,39 +50,41 @@ test("Перетаскивание сохраняет порядок в opencode
   const source = readFileSync(new URL("../plugins/subscription-fallback/init.js", import.meta.url), "utf8");
   const ui={text:text=>text,col:(_,c)=>c,row:(_,c)=>c,divider:()=>null,button:p=>p,dragItem:(p,c)=>({...p,c}),dropZone:(p,c)=>({...p,c})};
   Function("require","module",source)(id=>id==="@opencode/ui"?ui:{defineWindow:fn=>fn},module);
-  let slot,panel,routed; const session={serverId:"fixture",directory:"/project"};
+  let page,command,opened,routed; const session={serverId:"fixture",directory:"/project"};
   let lang="en";const catalogs=Object.fromEntries(["en","ru"].map(l=>[l,JSON.parse(readFileSync("plugins/subscription-fallback/locales/"+l+".json","utf8"))]));
-  routed=session; const services={Sessions:{Routed:()=>routed,Get:id=>id==="panel-session"?session:null},System:{Now:()=>1},I18n:{T:key=>catalogs[lang][key]},
+  routed=session; const services={Layout:{OpenSettings:id=>{opened=id}},Sessions:{Routed:()=>routed},System:{Now:()=>1},I18n:{T:key=>catalogs[lang][key]},
     Server:{async RpcAsync(id,method,input,scope){
       assert.equal(id,"subscription-fallback-priority"); assert.deepEqual(scope,{server:"fixture",directory:"/project"});
       if(fail && method==="save")return {ok:false};
       return {ok:true,json:{output:await methods[method](input)}};
     }}};
   let ready;const loaded=new Promise(resolve=>{ready=resolve});
-  module.exports({GetService:name=>services[name],AddPanel:spec=>(panel=spec,{Refresh(){}}), AddCommand(){},AddSlot:spec=>(slot=spec,{Refresh(){ready()}})});
-  const render=()=>slot.render({Handler:fn=>fn},{server:"fixture"});
+  module.exports({GetService:name=>services[name],AddSettingsPage:spec=>(page=spec,{Refresh(){ready()}}), AddCommand(spec){command=spec}});
+  const render=()=>page.render({Handler:fn=>fn},{});
   routed=null;
-  const panelRender=()=>panel.render({Handler:fn=>fn},{sessionId:"panel-session",directory:session.directory});
-  assert.match(JSON.stringify(panelRender()),/Loading/);
-  await loaded;
-  assert.match(JSON.stringify(panelRender()),/Codex/);
-  assert.equal(render(),null);
-  assert.match(JSON.stringify(panelRender()),/Codex/);
+  assert.equal(command.slash.name,"subscription-priority");
+  command.run();
+  assert.equal(opened,page.id);
+  assert.equal(render(),catalogs.en.noSession);
   routed=session;
+  assert.match(JSON.stringify(render()),/Loading/);
+  await loaded;
+  assert.match(JSON.stringify(render()),/Codex/);
   for (const value of ["Account","Subscription type",...labels]) assert.ok(JSON.stringify(render()).includes(JSON.stringify(value)));
   const group=render().flat(Infinity).filter(node=>node?.group==="priority-go");
   assert.equal(group.length,2);
   assert.match(JSON.stringify(render()),/Unknown plan/);lang="ru";
   for (const value of ["Аккаунт","Тип подписки"]) assert.ok(render().flat(Infinity).includes(value));
   assert.match(JSON.stringify(render()),/Тариф неизвестен/);
-  routed=null;
-  assert.equal(render(),null);
-  const panelGroup=panelRender().flat(Infinity).filter(node=>node?.group==="priority-go");
-  fail=true; await panelGroup[0].onDrop({data:"1",placement:"before"});
+  fail=true; await group[0].onDrop({data:"1",placement:"before"});
   assert.deepEqual(JSON.parse(readFileSync(path)),initial);
-  fail=false; await panelGroup[0].onDrop({data:"1",placement:"before"});
+  fail=false; await group[0].onDrop({data:"1",placement:"before"});
   assert.deepEqual(JSON.parse(readFileSync(path)).plugins[0].options.accountOrder,{go:labels.toReversed()});
   assert.deepEqual((await methods.get({provider:"codex"})).order,labels);
+  routed=null;
+  assert.equal(render(),catalogs.ru.noSession);
+  await group[0].onDrop({data:"1",placement:"after"});
+  assert.deepEqual((await methods.get({provider:"go"})).order,labels.toReversed());
   const event = { kind: "primary", model: { providerID: "opencode-go", id: "fixture" },
     request: new Request("https://opencode.ai/inference/go/openai/v1/chat/completions", {
       method: "POST", headers: { authorization: "Bearer native" },
