@@ -12,6 +12,10 @@
     {
       "path": "package-lock.json",
       "field": "packages[\"\"].version"
+    },
+    {
+      "path": "plugins/subscription-fallback/plugin.toml",
+      "field": "version"
     }
   ],
   "artifacts": [
