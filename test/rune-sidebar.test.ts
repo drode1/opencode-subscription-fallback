@@ -5,6 +5,11 @@ import { mkdirSync,mkdtempSync,writeFileSync,readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import test from "node:test";
 
+test("Панель Rune запрашивает только server-write для POST через Server.RpcAsync", () => {
+  const manifest = readFileSync(new URL("../plugins/subscription-fallback/plugin.toml", import.meta.url), "utf8");
+  assert.match(manifest, /^capabilities\s*=\s*\[\s*"server-write"\s*\]\s*$/m);
+});
+
 test("Перетаскивание сохраняет порядок в opencode.json и меняет следующий запрос только этого провайдера", async (t) => {
   const loader = registerHooks({ resolve(name, ctx, next) {
     return name === "@opencode/plugin/rpc"
