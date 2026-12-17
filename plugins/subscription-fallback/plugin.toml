@@ -1,6 +1,6 @@
 id = "subscription-fallback"
 name = "Subscription Fallback"
-version = "0.5.4"
+version = "0.5.5"
 contract = "1.19"
 capabilities = ["server-write"]
 description = "Порядок аккаунтов и переключение при лимитах"
