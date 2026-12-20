@@ -1,49 +1,36 @@
 # OpenCode Subscription Fallback
 
-Плагин `opencode-subscription-fallback` для OpenCode V2. Панель получает список подключений из каталога OpenCode. Для Codex и Go сервер выбирает аккаунт на один запрос. Для других интеграций после сохранения порядка он переключает штатное активное подключение перед основным запросом модели. Это подключение общее для сессий и провайдеров одной интеграции. Модель и её вариант не меняются.
+> **Disclaimer.** This is an independent plugin. It is not affiliated with, endorsed by or maintained by the OpenCode project or Anomaly.
+>
+> **Дисклеймер.** Это независимый плагин. Он не связан с проектом OpenCode и компанией Anomaly, не одобрен и не поддерживается ими.
 
-## Совместимость с Rune
+[English](#english) · [Русский](#русский)
 
-Серверный fallback работает только с OpenCode 2.x. Порт в Lane A невозможен на контракте Rune 1.19. В Rune доступна страница Settings → Subscription Priority: она показывает таблицу с полными логинами и типами подписок, меняет порядок и сохраняет его через RPC серверного плагина, но не перехватывает нативный запрос и не меняет глобально активное подключение. Проверенная ревизия Rune: `7939c5a66431`. Источники: [архитектура и границы Lane A/B](https://github.com/anomalyco/opencode-rune/blob/7939c5a66431cc79db94c6ac9cd72071d1ff28d9/ARCHITECTURE.md), [руководство по плагинам](https://github.com/anomalyco/opencode-rune/blob/7939c5a66431cc79db94c6ac9cd72071d1ff28d9/crates/opencode-plugin-spec/docs/writing-a-plugin.md), [контракт 1.19](https://github.com/anomalyco/opencode-rune/blob/7939c5a66431cc79db94c6ac9cd72071d1ff28d9/crates/opencode-plugin-spec/contract.json).
+## English
 
-В OpenCode 2.x плагин использует `ctx.integration` и серверные хуки `http.request`, `http.response` и `retry`. В Rune `Http` отправляет собственные запросы плагина. `Server.RequestAsync` вызывает API подключённого сервера. Ни один из них не перехватывает нативный запрос сервера к модели. `Server.OnEvent` уведомляет о событиях, но не позволяет выбрать OAuth-подключение перед отправкой или разрешить повтор после `429`.
+A plugin for OpenCode 2.x that switches between your subscriptions of one provider. For Codex and Go the server picks an account for each request. For other integrations it switches the active connection before the main model request, after you save an order. The model and its variant stay the same.
 
-Для переноса нужны следующие возможности сервера:
+### Rune
 
-- Перед отправкой дать плагину выбрать сохранённое подключение по непрозрачному ID для одной попытки. Сервер сам применяет учётные данные, не раскрывая токен и не меняя глобально активный аккаунт.
-- Связать выбор подключения, ответ провайдера и решение о повторе уникальным ID попытки. Одного `sessionID` недостаточно: в одной сессии запросы могут выполняться одновременно.
-- Для конкретной попытки сообщить, подтвердил ли провайдер лимит, когда он сбросится и начался ли вывод. Разрешить повтор после `429` только при подтверждённом лимите до начала вывода.
-- Повторить исходный запрос на резервном подключении с той же моделью, вариантом и параметрами. Сервер должен принять решение о повторе только один раз для соответствующей попытки и отклонить запоздалое решение, даже если другая попытка ещё выполняется.
+The server-side fallback works only in OpenCode 2.x. Rune has a **Settings → Subscription Priority** page that shows the connections, lets you reorder them and saves the order through the plugin's RPC. It does not intercept Rune's native requests.
 
-Для Lane A эти возможности нужно добавить в общий контракт Rune и реализовать на сервере. Альтернатива - нативная реализация в Lane B с поддержкой сервера.
+### Subscription order
 
-## Приоритет подписок
+Give Codex and Go connections full email labels in OpenCode; ambiguous or shortened labels are excluded. Keys and OAuth tokens stay in OpenCode.
 
-В OpenCode Dev панели нужно разрешение `server-write`: `Server.RpcAsync` использует POST даже для чтения списка подключений. Если после обновления клиент запрашивает подтверждение, проверьте разрешение в Settings → Extensions → Plugins → Subscription Fallback.
+In the OpenCode TUI run `/subscription-priority`, pick a provider, add and reorder subscriptions and press Save. The order is stored in the plugin entry of the global `opencode.json` under `options.accountOrder`. To migrate an old `codexAccountOrder`, pass it as the `legacyCodexAccountOrder` option.
 
-Для других интеграций используйте уникальные метки подключений. Для Codex и Go задайте подключениям полные email в метках OpenCode. Плагин различает `same@example.test` и `same@example.invalid`. Неоднозначные и сокращённые метки исключаются из выбора. Ключи Go и OAuth Codex остаются в OpenCode и не возвращаются в TUI.
+When a limit is hit, the account is skipped for at least 30 minutes, or longer if `Retry-After` says so.
 
-В OpenCode TUI запустите `/subscription-priority` или выберите «Приоритет подписок» в палитре. Выберите провайдера. «Добавить подписку» показывает однозначные подключения, которых ещё нет в порядке. Переставьте подписки и нажмите «Сохранить». При отмене прежний порядок не меняется. В Rune откройте Settings → Приоритет подписок или введите `/subscription-priority`. Перетащите строку внутри группы провайдера. При двух и более подключениях панель показывает очередность и доступный тариф. При отпускании сервер сохраняет порядок в `options.accountOrder.codex` или `options.accountOrder.go`, для остальных интеграций - в `options.accountOrder["provider:<id>"]` записи плагина в глобальном `opencode.json`. Следующие запросы используют этот порядок. До первой записи читается прежний `ctx.storage`.
+### Install
 
-На снимке логины скрыты. Подписки Codex используются сверху вниз: сначала Pro Lite, затем две подписки Plus.
+Use a published tag, not the `opencode-dist` branch. The tag points to a commit that contains `dist/`.
 
-![Приоритет подписок в OpenCode Dev: три строки Codex с маркерами перетаскивания слева](docs/screenshots/subscription-priority.png)
+```json
+"git+https://github.com/drode1/opencode-subscription-fallback.git#vX.Y.Z"
+```
 
-Для миграции передайте старый `codexAccountOrder` как опцию `legacyCodexAccountOrder`. Диалог предложит порядок, если каждой старой метке соответствует ровно одно подключение с полным email. Дубликаты и точные короткие метки учитываются при сопоставлении, хотя исключены из списка выбора. Например, при `primary` и `primary@example.invalid` выберите порядок вручную. Сохранение требует действия в диалоге.
-
-При лимите плагин пропускает аккаунт минимум 30 минут. Больший срок из Retry-After учитывается. Успешные запросы на резерве не продлевают паузу. Таймер хранится в памяти экземпляра серверного плагина.
-
-## Границы fallback
-
-- Go: нативные запросы к `https://opencode.ai/inference/go` с `Authorization: Bearer`.
-- Codex: нативные HTTP и WebSocket к `chatgpt.com/backend-api/codex/responses` с OAuth. Сохраняйте прежнюю настройку транспорта.
-- HTTP: лимит `429` учитывается для точного `Request`, учётные данные которого подменил плагин. Повтор выполняет сам OpenCode. Если OpenCode не повторяет запрос, следующий основной запрос сможет выбрать резервное подключение.
-- Codex HTTP в `opencode run`: при включённом `codex` и сохранённом порядке пригодных подписок сервер загружает хуки без TUI. Если основной запрос получил `429` до вывода и попытка однозначно определена, хук `retry` разрешает немедленный повтор на доступном резерве при ошибке лимита, включая `provider.quota`. Без резерва повтор не выполняется. При `usage_limit_reached` аккаунт пропускается как минимум на `resets_in_seconds`. Сохранённый порядок не меняется.
-- Codex HTTP и WebSocket: при подтверждённом `model_not_found`, который явно относится к выбранной модели и подписке ChatGPT, плагин пробует следующее подключение с той же моделью. Отказ не блокирует другие модели. Если попытки в одной сессии пересекаются, решение о повторе остаётся за OpenCode.
-- WebSocket: новый `X-Client-Request-Id` на handshake заставляет OpenCode открывать отдельный сокет для основной попытки. Плагин учитывает лимит после отправки `response.create` и до начала вывода. После получения `response.created` кадр `response.failed` должен содержать тот же ID ответа. При пересечении попыток в одной сессии плагин оставляет решение OpenCode. Повтор на резервном аккаунте использует ту же модель и те же параметры.
-- Запросы к прокси, служебные модели и неподдерживаемые пути проходят без подмены.
-
-## Проверка и пакет
+### Checks
 
 ```sh
 npm ci
@@ -51,8 +38,46 @@ npm run check
 npm pack --dry-run
 ```
 
-## Релиз и установка
+### License
 
-После push в `main` Forgejo запускает Validate, затем Release. Release автоматически поднимает patch-версию, выполняет сборку, включает версионные поля `package.json` и `package-lock.json` вместе с `dist/` в коммит `main`, создаёт annotated-тег `vX.Y.Z` и Forgejo Release. Ручная запись новой версии в `CHANGELOG.md` не требуется.
+MIT, see [LICENSE](LICENSE).
 
-Для установки и обновления используйте опубликованный тег `vX.Y.Z`, а не ветку `opencode-dist`. Перед подключением сверьте peeled SHA тега и целевой коммит `main`; `dist/` должен находиться в коммите, на который указывает тег. Уже опубликованные теги не перемещайте.
+## Русский
+
+Плагин для OpenCode 2.x, который переключает ваши подписки одного провайдера. Для Codex и Go сервер выбирает аккаунт на каждый запрос. Для других интеграций после сохранения порядка он переключает активное подключение перед основным запросом модели. Модель и её вариант не меняются.
+
+### Rune
+
+Серверный fallback работает только в OpenCode 2.x. В Rune есть страница **Settings → Subscription Priority**: она показывает подключения, меняет их порядок и сохраняет его через RPC плагина, но не перехватывает нативные запросы Rune.
+
+### Порядок подписок
+
+Задайте подключениям Codex и Go полные email в метках OpenCode; неоднозначные и сокращённые метки исключаются. Ключи и OAuth-токены остаются в OpenCode.
+
+В OpenCode TUI запустите `/subscription-priority`, выберите провайдера, добавьте и переставьте подписки и нажмите «Сохранить». Порядок хранится в записи плагина в глобальном `opencode.json` в `options.accountOrder`. Для миграции старого `codexAccountOrder` передайте его опцией `legacyCodexAccountOrder`.
+
+При лимите аккаунт пропускается минимум на 30 минут или дольше, если так указывает `Retry-After`.
+
+### Установка
+
+Используйте опубликованный тег, а не ветку `opencode-dist`. Тег указывает на коммит, в котором есть `dist/`.
+
+```json
+"git+https://github.com/drode1/opencode-subscription-fallback.git#vX.Y.Z"
+```
+
+### Проверки
+
+```sh
+npm ci
+npm run check
+npm pack --dry-run
+```
+
+### Лицензия
+
+MIT, см. [LICENSE](LICENSE).
+
+## Screenshots / Скриншоты
+
+![Приоритет подписок в OpenCode Dev: три строки Codex с маркерами перетаскивания слева](docs/screenshots/subscription-priority.png)
