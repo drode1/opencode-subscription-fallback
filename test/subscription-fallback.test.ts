@@ -6,7 +6,7 @@ import { registerHooks } from "node:module";
 import test from "node:test";
 import { createPrioritySettings, migrateLegacyOrder } from "../dist/settings.js";
 import { nativePriority } from "../dist/native-priority.js";
-import { accountDirectory, createSubscriptionRouter } from "../dist/subscription-fallback.js";
+import { accountDirectory, openCodePlan, createSubscriptionRouter } from "../dist/subscription-fallback.js";
 
 const alpha = "same@one.invalid";
 const beta = "same@two.invalid";
@@ -470,4 +470,76 @@ test("Обычный Codex WebSocket 429 не возвращает аккаун�
   assert.equal(await pick("before"),"account-1");
   now++;
   assert.equal(await pick("after"),"account-0");
+});
+
+test("Панель определяет Go отдельно по ключу и OAuth в общей группе OpenCode", async t => {
+  const loader = registerHooks({
+    resolve(name, context, next) {
+      if (name !== "@opencode/plugin/rpc") return next(name, context);
+      return { shortCircuit: true, url: "data:text/javascript,export const Rpc = { define: x => x }" };
+    },
+  });
+  t.after(() => loader.deregister());
+  const { default: plugin } = await import("../dist/index.js");
+  const previous = process.env.XDG_CONFIG_HOME;
+  const dir = mkdtempSync(join(tmpdir(), "fallback-go-"));
+  mkdirSync(join(dir, "opencode"));
+  writeFileSync(join(dir, "opencode", "opencode.json"), JSON.stringify({ plugins: [{ package: "opencode-subscription-fallback" }] }));
+  process.env.XDG_CONFIG_HOME = dir;
+  t.after(() => { if (previous === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = previous; });
+  const connections = [alpha, beta].map((label, i) => ({
+    label, id: String(i), method: i ? "oauth" : "key", type: "credential",
+  }));
+  const provider = "provider:opencode";
+  let rpc;
+  const dispose = await plugin.setup({
+    options: { accountOrder: { [provider]: [beta, alpha] } },
+    storage: { async get() {} },
+    provider: { async list() { return { data: [{ id: "opencode-go", integrationID: "opencode" }] }; } },
+    integration: {
+      async list() { return { data: [{ id: "opencode", name: "OpenCode", connections }] }; },
+      async get() { return { data: { connections } }; },
+      connection: { async resolve({ method }) {
+        return method === "key" ? { type: "key", key: "demo-key" } :
+          { type: "oauth", access: "demo-oauth", expires: Date.now() + 60000, metadata: { orgID: "demo" } };
+      } },
+    },
+    event: { async *subscribe() {} },
+    rpc: { async register(_, methods) { rpc = methods; } },
+  });
+  t.after(dispose);
+  let denied = false;
+  const requests = t.mock.method(globalThis, "fetch", async (_, { headers }) => {
+    if (headers.Authorization === "Bearer demo-key") {
+      if (denied) return new Response(null, { status: 403 });
+      return Response.json({ usage: { rolling: { status: "ok", percent: 0 } } });
+    }
+    return Response.json({ usage: { weekly: { status: "rate-limited" } } });
+  });
+  assert.deepEqual(await rpc.providers({}), [{ provider, title: "OpenCode" }]);
+  const result = await rpc.get({ provider });
+  assert.deepEqual(result.plans, { [alpha]: "OpenCode Go", [beta]: "OpenCode Go" });
+  assert.deepEqual(result.order, [beta, alpha]);
+  assert.equal(result.routing, false);
+  assert.deepEqual(requests.mock.calls.map(({ arguments: [url, opts] }) =>
+    [url, opts.redirect, opts.headers.Authorization, opts.headers["x-opencode-org-id"]]), [
+    ["https://opencode.ai/zen/go/v1/usage", "error", "Bearer demo-key", undefined],
+    ["https://opencode.ai/zen/go/v1/usage", "error", "Bearer demo-oauth", "demo"],
+  ]);
+  denied = true;
+  assert.deepEqual((await rpc.get({ provider })).plans, { [beta]: "OpenCode Go" });
+  assert.deepEqual((await rpc.get({ provider: "provider:other" })).plans, {});
+  assert.equal(requests.mock.callCount(), 4);
+});
+
+test("Go пропускает частный Console, просроченный OAuth и неподтверждённые квоты", async t => {
+  const signal = new AbortController().signal;
+  const request = t.mock.method(globalThis, "fetch", async () => Response.json({ usage: {} }));
+  const key = { type: "key", key: "demo" };
+  assert.equal(await openCodePlan({ ...key, metadata: { server: "https://console.example.invalid" } }, signal), undefined);
+  assert.equal(await openCodePlan({ type: "oauth", access: "demo", expires: 1, metadata: { orgID: "demo" } }, signal), undefined);
+  assert.equal(request.mock.callCount(), 0);
+  assert.equal(await openCodePlan(key, signal), undefined);
+  request.mock.mockImplementation(async () => { throw Error("offline"); });
+  assert.equal(await openCodePlan(key, signal), undefined);
 });

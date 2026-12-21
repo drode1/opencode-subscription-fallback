@@ -15,7 +15,7 @@ The server-side fallback works only in OpenCode 2.x. Rune has a **Settings → S
 
 ## Subscription order
 
-Give Codex and Go connections full email labels in OpenCode; ambiguous or shortened labels are excluded. Keys and OAuth tokens stay in OpenCode.
+Give Codex and Go connections full email labels in OpenCode; ambiguous or shortened labels are excluded. In the shared OpenCode group, the server checks each connection against the official Go usage endpoint using its API key or OAuth token. If the quota cannot be verified, the plan stays unknown.
 
 In the OpenCode TUI run `/subscription-priority`, pick a provider, add and reorder subscriptions and press Save. The order is stored in the plugin entry of the global `opencode.json` under `options.accountOrder`. To migrate an old `codexAccountOrder`, pass it as the `legacyCodexAccountOrder` option.
 

@@ -19,7 +19,7 @@ export interface Connection {
 }
 
 type Credential =
-  | { type: "key"; key: string }
+  | { type: "key"; key: string; metadata?: Record<string, unknown> }
   | { type: "oauth"; methodID: string; access: string; expires: number; metadata?: Record<string, unknown> }
   | { type: "external" };
 
@@ -123,6 +123,34 @@ export async function accountDirectory(integrations: Integrations, provider: Sub
     if (connections.length === 1) byEmail.set(email, connections[0]);
   }
   return { byEmail, migrationLabels };
+}
+
+export async function openCodePlan(credential: Credential | undefined, signal: AbortSignal) {
+  if (!credential || credential.type === "external") return;
+  const server = credential.metadata?.server;
+  // Never forward a private Console's credentials to the public service.
+  if (server !== undefined && (typeof server !== "string" ||
+      !/^https:\/\/(?:opencode\.ai\/console|console\.opencode\.ai)\/?$/.test(server))) return;
+  const org = credential.metadata?.orgID;
+  if (credential.type === "oauth" && (typeof org !== "string" || !org || credential.expires <= Date.now())) return;
+  const token = credential.type === "oauth" ? credential.access : credential.key;
+  if (!token) return;
+  const headers: Record<string,string> = { Authorization: `Bearer ${token}`, Accept: "application/json" };
+  if (typeof org === "string" && org) headers["x-opencode-org-id"] = org;
+  try {
+    const response = await fetch("https://opencode.ai/zen/go/v1/usage", {
+      headers, redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
+    });
+    if (!response.ok) return;
+    const { usage } = await response.json();
+    for (const key of ["rolling", "weekly", "monthly"]) {
+      const meter = usage?.[key];
+      if (meter?.status === "rate-limited" || Number.isFinite(meter?.percent)) return "OpenCode Go";
+    }
+  } catch {
+    // Keep the priority editor available when quota lookup fails.
+    return;
+  }
 }
 
 function authClaims(credential: Extract<Credential, { type: "oauth" }>): Record<string,unknown> {
