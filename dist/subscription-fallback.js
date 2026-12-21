@@ -59,6 +59,41 @@ export async function accountDirectory(integrations, provider) {
     }
     return { byEmail, migrationLabels };
 }
+export async function openCodePlan(credential, signal) {
+    if (!credential || credential.type === "external")
+        return;
+    const server = credential.metadata?.server;
+    // Never forward a private Console's credentials to the public service.
+    if (server !== undefined && (typeof server !== "string" ||
+        !/^https:\/\/(?:opencode\.ai\/console|console\.opencode\.ai)\/?$/.test(server)))
+        return;
+    const org = credential.metadata?.orgID;
+    if (credential.type === "oauth" && (typeof org !== "string" || !org || credential.expires <= Date.now()))
+        return;
+    const token = credential.type === "oauth" ? credential.access : credential.key;
+    if (!token)
+        return;
+    const headers = { Authorization: `Bearer ${token}`, Accept: "application/json" };
+    if (typeof org === "string" && org)
+        headers["x-opencode-org-id"] = org;
+    try {
+        const response = await fetch("https://opencode.ai/zen/go/v1/usage", {
+            headers, redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
+        });
+        if (!response.ok)
+            return;
+        const { usage } = await response.json();
+        for (const key of ["rolling", "weekly", "monthly"]) {
+            const meter = usage?.[key];
+            if (meter?.status === "rate-limited" || Number.isFinite(meter?.percent))
+                return "OpenCode Go";
+        }
+    }
+    catch {
+        // Keep the priority editor available when quota lookup fails.
+        return;
+    }
+}
 function authClaims(credential) {
     try {
         const payload = credential.access.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");

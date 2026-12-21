@@ -11,6 +11,7 @@ export interface Connection {
 type Credential = {
     type: "key";
     key: string;
+    metadata?: Record<string, unknown>;
 } | {
     type: "oauth";
     methodID: string;
@@ -74,6 +75,7 @@ export declare function accountDirectory(integrations: Integrations, provider: S
     byEmail: Map<string, Connection>;
     migrationLabels: string[];
 }>;
+export declare function openCodePlan(credential: Credential | undefined, signal: AbortSignal): Promise<"OpenCode Go" | undefined>;
 export declare function codexPlan(credential: Credential | undefined): string | undefined;
 export declare const minimumCooldown: number;
 export declare function retryDelay(response: Response, now: number): number;

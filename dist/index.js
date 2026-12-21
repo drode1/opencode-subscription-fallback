@@ -1,4 +1,4 @@
-import { accountDirectory, codexPlan, createSubscriptionRouter } from "./subscription-fallback.js";
+import { accountDirectory, codexPlan, openCodePlan, createSubscriptionRouter } from "./subscription-fallback.js";
 import { createPrioritySettings, accountKey, migrateLegacyOrder } from "./settings.js";
 import { readConfigOrder, saveConfigOrder } from "./config.js";
 import { nativePriority } from "./native-priority.js";
@@ -123,18 +123,18 @@ export default {
                 const { byEmail, migrationLabels } = await accountDirectory(integrations, provider);
                 const labels = [...byEmail.values()].map(({ label }) => label).sort();
                 const plans = {};
-                for (const connection of byEmail.values()) {
+                await Promise.all([...byEmail.values()].map(async (connection) => {
                     if (provider === "go") {
                         plans[connection.label] = "OpenCode Go";
-                        continue;
+                        return;
                     }
-                    if (provider !== "codex")
-                        continue;
+                    if (provider !== "codex" && provider !== "provider:opencode")
+                        return;
                     const cred = await ctx.integration.connection.resolve(connection).catch(() => undefined);
-                    const plan = codexPlan(cred);
+                    const plan = provider === "codex" ? codexPlan(cred) : await openCodePlan(cred, controller.signal);
                     if (plan)
                         plans[connection.label] = plan;
-                }
+                }));
                 const saved = await settings.get(provider);
                 if (saved.length) {
                     const order = saved.flatMap((email) => {
