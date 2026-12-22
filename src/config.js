@@ -5,9 +5,10 @@ import { randomUUID } from "node:crypto";
 
 let pending = Promise.resolve();
 
-async function document() {
+async function document(forWrite = false) {
     const dir = process.env.XDG_CONFIG_HOME || join(homedir(), ".config");
-    const path = await realpath(join(dir, "opencode", "opencode.json"));
+    const file = join(dir, "opencode", "opencode.json");
+    const path = forWrite ? await realpath(file) : file;
     const before = await readFile(path, "utf8");
     const config = JSON.parse(before);
     const entries = config.plugins.filter(entry => typeof entry?.package === "string" &&
@@ -22,7 +23,7 @@ export async function readConfigOrder(provider) {
 
 export function saveConfigOrder(provider, order) {
   const operation = pending.then(async () => {
-    const {path,before,config,entry} = await document();
+    const {path,before,config,entry} = await document(true);
     const options = entry.options ??= {};
     (options.accountOrder ??= {})[provider] = order;
     if (order.length >= 2 && !options.enabledProviders?.includes(provider))

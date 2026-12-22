@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, readlinkSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
+import { readConfigOrder, saveConfigOrder } from "../dist/config.js";
 import { createPrioritySettings } from "../dist/settings.js";
 import { editSubscriptionPriority } from "../dist/settings-ui.js";
 
@@ -104,4 +108,37 @@ test("Отмена после добавления нового подключе
   }, [firstEmail, secondEmail]);
   assert.deepEqual(await settings.get("go"), [firstEmail]);
   assert.deepEqual(writes, []);
+});
+
+test("Чтение видит смену цели симлинка, сохранение меняет только текущую цель", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "fallback-order-"));
+  const previous = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_CONFIG_HOME = dir;
+  t.after(() => {
+    if (previous === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = previous;
+  });
+  const folder = join(dir, "opencode");
+  mkdirSync(folder);
+  const path = join(folder, "opencode.json");
+  await assert.rejects(readConfigOrder("codex"), { code: "ENOENT" });
+  const order = [firstEmail, secondEmail];
+  const reversed = [secondEmail, firstEmail];
+  const config = (codex: string[]) => JSON.stringify({
+    plugins: [{ package: "opencode-subscription-fallback", options: { accountOrder: { codex } } }],
+  });
+  const first = join(folder, "first.json");
+  const second = join(folder, "second.json");
+  writeFileSync(first, config(order));
+  writeFileSync(second, config(reversed));
+  symlinkSync("first.json", path);
+  assert.deepEqual(await readConfigOrder("codex"), order);
+  const replacement = join(folder, "replacement");
+  symlinkSync("second.json", replacement);
+  renameSync(replacement, path);
+  assert.deepEqual(await readConfigOrder("codex"), reversed);
+  await saveConfigOrder("codex", order);
+  assert.equal(readlinkSync(path), "second.json");
+  assert.equal(readFileSync(first, "utf8"), config(order));
+  assert.deepEqual(await readConfigOrder("codex"), order);
 });
