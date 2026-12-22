@@ -46,11 +46,23 @@ export { editSubscriptionPriority } from "./settings-ui.js";
 export default {
   id: "subscription-fallback",
   async setup(ctx: Context) {
+    const warned = new Set<string>();
+    function warn(message: string, error?: unknown) {
+      const text = error === undefined ? message : `${message} (${error instanceof SyntaxError ? "invalid configuration" : "unavailable"})`;
+      if (warned.has(text)) return;
+      warned.add(text);
+      console.warn(`[subscription-fallback] ${text}`);
+    }
+    async function configOrder(provider: SubscriptionProvider) {
+      try {
+        return await readConfigOrder(provider);
+      } catch (error) {
+        // A broken or missing global config must not stop the plugin: OpenCode's own options still apply.
+        if ((error as { code?: string })?.code !== "ENOENT") warn("Cannot read the account order from opencode.json, using plugin options", error);
+      }
+    }
     const settings = createPrioritySettings({
-      read: async (key,provider) => (await readConfigOrder(provider).catch(error => {
-        if (error instanceof SyntaxError) return undefined; // Host options already include JSONC comments and trailing commas.
-        throw error;
-      })) ?? ctx.options.accountOrder?.[provider] ?? ctx.storage.get(key),
+      read: async (key,provider) => (await configOrder(provider)) ?? ctx.options.accountOrder?.[provider] ?? ctx.storage.get(key),
       write: async (_key, value, provider) => {
         await saveConfigOrder(provider, value);
       },
@@ -66,7 +78,7 @@ export default {
       get: async ({integrationID}) => ctx.integration.get({integrationID:integrationID === "opencode-go" ? await goIntegration() : integrationID}),
       connection: ctx.integration.connection,
     };
-    const router = createSubscriptionRouter(settings, integrations);
+    const router = createSubscriptionRouter(settings, integrations, warn);
     const enabled = new Set<SubscriptionProvider>();
     const controller = new AbortController();
     const cleanup = new Set<(sessionID:string)=>void>();
@@ -95,7 +107,9 @@ export default {
       if (!provider.startsWith("provider:")) return router.ready(provider,order,directory);
       if (order.length < 2) return false;
       const byEmail = directory ?? (await accountDirectory(integrations,provider)).byEmail;
-      return order.every(label=>byEmail.has(label));
+      const present = order.filter(label=>byEmail.has(label)).length;
+      if (present < order.length) warn(`${provider}: ${order.length - present} of ${order.length} accounts are not connected and are skipped`);
+      return present >= 2;
     }
     function activate(provider:SubscriptionProvider) {
       let task = activating.get(provider);
@@ -143,9 +157,14 @@ export default {
       for (const forget of cleanup) forget(event.data.sessionID);
       if (event.type === "session.deleted") router.removeSocket(event.data.sessionID);
     }})().catch(()=>undefined);
-    for (const provider of ctx.options.enabledProviders ?? []) {
-      if (await ready(provider,await settings.get(provider)).catch(()=>false)) await activate(provider);
-    }
+    // Providers are independent: check them together, and never let one failure stop the plugin from loading.
+    await Promise.all((ctx.options.enabledProviders ?? []).map(async provider => {
+      try {
+        if (await ready(provider,await settings.get(provider))) await activate(provider);
+      } catch (error) {
+        warn(`Cannot enable account switching for ${provider}`, error);
+      }
+    }));
     await ctx.rpc.register(PriorityRpc, {
       providers,
       async get({ provider }) {

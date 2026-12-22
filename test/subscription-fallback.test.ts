@@ -339,6 +339,7 @@ test("Codex WebSocket повторяет отказавший primary с рез�
     headers: { Authorization: "Bearer native" },
   });
   const initial = handshake();
+  initial.headers["chatgpt-account-id"] = "account-0";
   initial.headers["X-Client-Request-ID"] = "native-id";
   await router.handshake(initial);
   assert.equal(initial.headers["x-client-request-id"], "native-id");
@@ -376,6 +377,7 @@ test("Codex WebSocket повторяет отказавший primary с рез�
   router.forget(context.sessionID);
   router.removeSocket(context.sessionID);
   const recreated = handshake();
+  recreated.headers["chatgpt-account-id"] = "account-1";
   recreated.headers["x-client-request-id"] = "new-session-id";
   await router.handshake(recreated);
   assert.equal(recreated.headers["x-client-request-id"], "new-session-id");
@@ -570,4 +572,90 @@ test("Go пропускает частный Console, просроченный O
   assert.equal(await openCodePlan(key, signal), undefined);
   request.mock.mockImplementation(async () => { throw Error("offline"); });
   assert.equal(await openCodePlan(key, signal), undefined);
+});
+
+test("Истёкший токен одного аккаунта не выключает переключение между остальными", async () => {
+  const third = "same@three.invalid";
+  const state = new Map();
+  const settings = createPrioritySettings({
+    async read(key) { return state.get(key); },
+    async write(key, value) { state.set(key, value); },
+  });
+  await settings.save("codex", [alpha, third, beta]);
+  const accounts = [alpha, third, beta].map((label, id) => ({ label, id: String(id), type: "credential", method: "oauth" }));
+  const warnings = [];
+  const router = createSubscriptionRouter(settings, {
+    async get() { return { data: { connections: accounts } }; },
+    connection: { async resolve(row) {
+      return { type: "oauth", methodID: "chatgpt-browser", access: `codex-${row.id}`,
+        expires: row.id === "1" ? 0 : Date.now() + 10000, metadata: { accountId: `account-${row.id}` } };
+    } },
+  }, message => warnings.push(message));
+  assert.equal(await router.ready("codex", [alpha, third, beta]), true);
+  assert.equal(warnings.length, 1);
+  assert.equal(await router.ready("codex", [alpha, third]), false);
+});
+
+test("Codex WebSocket не меняет request id и сокет, пока аккаунт тот же", async () => {
+  const router = await fixture();
+  const model = { providerID: "openai", id: "fixture-model", variant: "high" };
+  const handshake = (sessionID, headers = { Authorization: "Bearer native", "X-Client-Request-Id": "native-id" }) => ({
+    sessionID, agent: "build", kind: "primary", model, url: "wss://chatgpt.com/backend-api/codex/responses", headers,
+  });
+  const done = (event) => router.receive({ ...event, frame: JSON.stringify({ type: "response.completed" }) });
+  const send = (event) => router.send({ ...event, frame: JSON.stringify({ type: "response.create", model: model.id }) });
+  const first = handshake("same");
+  await router.handshake(first);
+  assert.equal(first.headers.authorization, "Bearer codex-0");
+  assert.equal(first.headers["X-Client-Request-Id"], undefined);
+  const id = first.headers["x-client-request-id"];
+  assert.ok(id && id !== "native-id");
+  send(first);
+  done(first);
+  const second = handshake("same");
+  await router.handshake(second);
+  assert.equal(second.headers["x-client-request-id"], id);
+  assert.equal(second.headers.authorization, "Bearer codex-0");
+
+  const native = { authorization: "Bearer codex-0", "chatgpt-account-id": "account-0", "x-client-request-id": "native-id" };
+  const untouched = handshake("native", { ...native });
+  await router.handshake(untouched);
+  assert.deepEqual(untouched.headers, native);
+});
+
+test("Нечитаемый opencode.json не ломает загрузку плагина: предупреждение и порядок из параметров", async t => {
+  const loader = registerHooks({
+    resolve(name, context, next) {
+      if (name !== "@opencode/plugin/rpc") return next(name, context);
+      return { shortCircuit: true, url: "data:text/javascript,export const Rpc = { define: x => x }" };
+    },
+  });
+  t.after(() => loader.deregister());
+  const { default: plugin } = await import("../dist/index.js");
+  const previous = process.env.XDG_CONFIG_HOME;
+  const dir = mkdtempSync(join(tmpdir(), "fallback-broken-"));
+  mkdirSync(join(dir, "opencode"));
+  writeFileSync(join(dir, "opencode", "opencode.json"), '{ "plugins": [ { "package": "opencode-subscription-fallback" ');
+  process.env.XDG_CONFIG_HOME = dir;
+  t.after(() => { if (previous === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = previous; });
+  const warnings = t.mock.method(console, "warn", () => {});
+  const accounts = [alpha, beta].map((label, id) => ({ label, id: String(id), type: "credential", method: "oauth" }));
+  const hooks = new Map();
+  const dispose = await plugin.setup({
+    options: { enabledProviders: ["codex", "provider:missing"], accountOrder: { codex: [alpha, beta] } },
+    storage: { async get() {} },
+    provider: { async list() { throw Error("catalog offline"); } },
+    integration: {
+      async get() { return { data: { connections: accounts } }; },
+      connection: { async resolve({ id }) {
+        return { type: "oauth", methodID: "chatgpt-browser", access: `token-${id}`, expires: Date.now() + 60000, metadata: { accountId: `account-${id}` } };
+      } },
+    },
+    session: { async hook(name, handler, { providerID }) { if (providerID === "openai") hooks.set(name, handler); } },
+    rpc: { async register() {} },
+    event: { async *subscribe() {} },
+  });
+  t.after(dispose);
+  assert.ok(hooks.has("http.request"));
+  assert.ok(warnings.mock.calls.some(({ arguments: [text] }) => text.includes("opencode.json")));
 });

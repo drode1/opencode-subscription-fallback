@@ -181,11 +181,12 @@ export function retryDelay(response: Response, now: number): number {
   return Number.isFinite(delay) ? Math.max(minimumCooldown, delay + 30_000) : minimumCooldown;
 }
 
-export function createSubscriptionRouter(settings: PrioritySettings, integrations: Integrations) {
+export function createSubscriptionRouter(settings: PrioritySettings, integrations: Integrations, warn: (message: string) => void = () => {}) {
   const cooldowns = new Map<string, number>();
+  // Last account and request id each session's socket was opened with.
+  const sockets = new Map<string, { account: string; requestID?: string }>();
   const selections = new WeakMap<Request, Selection>();
   const attempts = new Map<string, Attempt>();
-  const sockets = new Map<string, { account: string; requestID?: string }>();
   const rejectedModels = new Map<string, Set<string>>();
 
   async function resolve(provider: SubscriptionProvider, connection: Connection) {
@@ -285,16 +286,19 @@ export function createSubscriptionRouter(settings: PrioritySettings, integration
       if (order.length < 2) return false;
       const accounts = byEmail ?? (await accountDirectory(integrations, provider).catch(() => undefined))?.byEmail;
       if (!accounts) return false;
+      // One expired or missing account must not disable switching between the others.
       const distinct = new Set<string>();
+      let skipped = 0;
       for (const email of order) {
         const connection = accounts.get(emailKey(email));
         const credential = connection && await resolve(provider, connection);
         if (!connection || !credential) {
-          console.warn("subscription-fallback: skipped unavailable or expired account", provider);
+          skipped++;
           continue;
         }
         distinct.add(credential.account ?? connection.id);
       }
+      if (skipped) warn(`${provider}: ${skipped} of ${order.length} accounts have no usable credential and are skipped`);
       return distinct.size >= 2;
     },
     async request(event: RequestEvent) {
@@ -360,20 +364,29 @@ export function createSubscriptionRouter(settings: PrioritySettings, integration
         return;
       }
       attempt.bucket = selected.bucket;
+      const header = (name: string) => Object.entries(event.headers).find(([key]) => key.toLowerCase() === name)?.[1];
       const previous = sockets.get(event.sessionID);
-      const header = (key: string) => Object.entries(event.headers).find(([name]) => name.toLowerCase() === key)?.[1];
-      const account = previous?.account ?? header("chatgpt-account-id");
-      const requestID = account && account !== selected.account
-        ? crypto.randomUUID() : previous?.requestID ?? header("x-client-request-id");
       sockets.delete(event.sessionID);
-      if (sockets.size >= 512) sockets.delete(sockets.keys().next().value!);
-      sockets.set(event.sessionID, { account: selected.account, requestID });
+      const sameAccount = header("chatgpt-account-id") === selected.account || (!header("chatgpt-account-id") && header("authorization") === selected.authorization);
+      const nativeID = header("x-client-request-id");
+      if (!previous && header("authorization") === selected.authorization && header("chatgpt-account-id") === selected.account) {
+        if (sockets.size >= 512) sockets.delete(sockets.keys().next().value!);
+        sockets.set(event.sessionID, { account: selected.account, requestID: nativeID });
+        // OpenCode already uses this account: keep its own headers and socket.
+        return;
+      }
       for (const name of Object.keys(event.headers)) {
         if (["authorization", "chatgpt-account-id", "x-client-request-id"].includes(name.toLowerCase())) delete event.headers[name];
       }
       event.headers.authorization = selected.authorization;
       event.headers["chatgpt-account-id"] = selected.account;
+      // A new request id makes OpenCode open a new socket, so change it only when the account changes
+      // and keep the warm socket and its cache otherwise.
+      const requestID = previous ? (previous.account === selected.account ? previous.requestID : crypto.randomUUID())
+        : sameAccount ? nativeID : crypto.randomUUID();
       if (requestID) event.headers["x-client-request-id"] = requestID;
+      sockets.set(event.sessionID, { account: selected.account, requestID });
+      if (sockets.size > 512) sockets.delete(sockets.keys().next().value!);
     },
     send(event: WebSocketEvent & { frame: string }) {
       if (event.kind !== "primary") return;

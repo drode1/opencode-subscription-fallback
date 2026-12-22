@@ -79,7 +79,7 @@ export declare function openCodePlan(credential: Credential | undefined, signal:
 export declare function codexPlan(credential: Credential | undefined): string | undefined;
 export declare const minimumCooldown: number;
 export declare function retryDelay(response: Response, now: number): number;
-export declare function createSubscriptionRouter(settings: PrioritySettings, integrations: Integrations): {
+export declare function createSubscriptionRouter(settings: PrioritySettings, integrations: Integrations, warn?: (message: string) => void): {
     ready(provider: SubscriptionProvider, order: readonly string[], byEmail?: ReadonlyMap<string, Connection>): Promise<boolean>;
     request(event: RequestEvent): Promise<void>;
     response(event: RequestEvent & {

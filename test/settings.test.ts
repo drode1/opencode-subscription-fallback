@@ -142,3 +142,55 @@ test("Чтение видит смену цели симлинка, сохран
   assert.equal(readFileSync(first, "utf8"), config(order));
   assert.deepEqual(await readConfigOrder("codex"), order);
 });
+
+test("opencode.json с комментариями и висячими запятыми читается и сохраняется без потери комментариев", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "fallback-jsonc-"));
+  const previous = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_CONFIG_HOME = dir;
+  t.after(() => {
+    if (previous === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = previous;
+  });
+  mkdirSync(join(dir, "opencode"));
+  const path = join(dir, "opencode", "opencode.json");
+  const text = `\uFEFF{
+  // Отключённые плагины
+  "plugins": [
+    // { "package": "opencode-other" },
+    { "package": "opencode-other-2", "options": { "url": "http://x//y", "note": "/* not a comment */" } },
+    {
+      "package": "opencode-subscription-fallback", /* закреплённая версия */
+      "options": {
+        "accountOrder": { "go": ["${firstEmail}", "${secondEmail}",], },
+      },
+    },
+  ],
+}
+`;
+  writeFileSync(path, text);
+  assert.deepEqual(await readConfigOrder("go"), [firstEmail, secondEmail]);
+  await saveConfigOrder("codex", [secondEmail, firstEmail]);
+  const saved = readFileSync(path, "utf8");
+  for (const part of ["// Отключённые плагины", '// { "package": "opencode-other" },', "/* закреплённая версия */", '"/* not a comment */"', "http://x//y"]) {
+    assert.ok(saved.includes(part), part);
+  }
+  assert.deepEqual(await readConfigOrder("go"), [firstEmail, secondEmail]);
+  assert.deepEqual(await readConfigOrder("codex"), [secondEmail, firstEmail]);
+
+  writeFileSync(path, `{
+  "plugins": [
+    {
+      "package": "opencode-subscription-fallback" // без options
+    }, // запятая
+  ]
+}
+`);
+  await saveConfigOrder("go", [firstEmail, secondEmail]);
+  const inserted = readFileSync(path, "utf8");
+  assert.ok(inserted.includes("// без options") && inserted.includes("// запятая"));
+  assert.deepEqual(await readConfigOrder("go"), [firstEmail, secondEmail]);
+
+  writeFileSync(path, '{"plugins":[{"package":"opencode-subscription-fallback"}]}');
+  await saveConfigOrder("go", [firstEmail]);
+  assert.deepEqual(await readConfigOrder("go"), [firstEmail]);
+});
