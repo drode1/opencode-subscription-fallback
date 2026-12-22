@@ -24,7 +24,7 @@ function event(url = goUrl, providerID = "opencode-go", kind = "primary") {
   };
 }
 
-async function fixture(oauth = (credential) => credential) {
+async function fixture(oauth = (credential) => credential, labels = [alpha, beta]) {
   const state = new Map();
   const settings = createPrioritySettings({
     async read(key) { return state.get(key); },
@@ -32,7 +32,7 @@ async function fixture(oauth = (credential) => credential) {
   });
   await settings.save("go", [alpha, beta]);
   await settings.save("codex", [alpha, beta]);
-  const accounts = [alpha, beta].map((label, id) => ({ label, id: String(id), type: "credential" }));
+  const accounts = labels.map((label, id) => ({ label, id: String(id), type: "credential" }));
   const integrations = {
     async get({ integrationID }) {
       return { data: { connections: accounts.map((row) => ({
@@ -61,7 +61,7 @@ test("Серверный Codex HTTP повторяет provider.quota на ре�
   t.after(() => loader.deregister());
   const dir = mkdtempSync(join(tmpdir(),"fallback-config-"));
   mkdirSync(join(dir,"opencode"));
-  writeFileSync(join(dir,"opencode","opencode.json"),JSON.stringify({plugins:[{package:"opencode-subscription-fallback"}]}));
+  writeFileSync(join(dir,"opencode","opencode.json"), "// Disabled plugins\n" + JSON.stringify({plugins:[{package:"opencode-subscription-fallback"}]}));
   const previous=process.env.XDG_CONFIG_HOME; process.env.XDG_CONFIG_HOME=dir;
   t.after(()=>{if(previous===undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME=previous;});
   const { default: plugin } = await import("../dist/index.js");
@@ -173,6 +173,15 @@ test("Готовность и маршрутизация одинаково от
     assert.equal(request.request.headers.get("authorization"), "Bearer native");
   }
   assert.equal(await (await fixture()).ready("codex", [alpha, beta]), true);
+});
+
+test("Просроченный OAuth не выключает две действующие подписки", async () => {
+  const labels = [alpha, beta, "third@three.invalid"];
+  const router = await fixture(c => c.access === "codex-0" ? { ...c, expires: 0 } : c, labels);
+  assert.equal(await router.ready("codex", labels), true);
+  const item = event("https://chatgpt.com/backend-api/codex/responses", "openai");
+  await router.request(item);
+  assert.equal(item.request.headers.get("authorization"), "Bearer codex-1");
 });
 
 test("Две метки одного Codex OAuth-аккаунта не считаются резервом", async () => {
@@ -330,7 +339,14 @@ test("Codex WebSocket повторяет отказавший primary с рез�
     headers: { Authorization: "Bearer native" },
   });
   const initial = handshake();
+  initial.headers["X-Client-Request-ID"] = "native-id";
   await router.handshake(initial);
+  assert.equal(initial.headers["x-client-request-id"], "native-id");
+  router.send({ ...context, frame: JSON.stringify({ type: "response.create", model: model.id }) });
+  router.receive({ ...context, frame: JSON.stringify({ type: "response.completed" }) });
+  const again = handshake();
+  await router.handshake(again);
+  assert.equal(again.headers["x-client-request-id"], "native-id");
   assert.equal(initial.headers.authorization, "Bearer codex-0");
   router.send({ ...context, frame: JSON.stringify({ type: "response.create", model: model.id }) });
   router.receive({ ...context, kind: "title", frame: JSON.stringify({ type: "error", status: 429 }) });

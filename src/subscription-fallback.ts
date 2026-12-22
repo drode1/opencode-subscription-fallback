@@ -185,6 +185,7 @@ export function createSubscriptionRouter(settings: PrioritySettings, integration
   const cooldowns = new Map<string, number>();
   const selections = new WeakMap<Request, Selection>();
   const attempts = new Map<string, Attempt>();
+  const sockets = new Map<string, { account: string; requestID?: string }>();
   const rejectedModels = new Map<string, Set<string>>();
 
   async function resolve(provider: SubscriptionProvider, connection: Connection) {
@@ -287,9 +288,11 @@ export function createSubscriptionRouter(settings: PrioritySettings, integration
       const distinct = new Set<string>();
       for (const email of order) {
         const connection = accounts.get(emailKey(email));
-        if (!connection) return false;
-        const credential = await resolve(provider, connection);
-        if (!credential) return false;
+        const credential = connection && await resolve(provider, connection);
+        if (!connection || !credential) {
+          console.warn("subscription-fallback: skipped unavailable or expired account", provider);
+          continue;
+        }
         distinct.add(credential.account ?? connection.id);
       }
       return distinct.size >= 2;
@@ -357,13 +360,18 @@ export function createSubscriptionRouter(settings: PrioritySettings, integration
         return;
       }
       attempt.bucket = selected.bucket;
+      const previous = sockets.get(event.sessionID);
+      const header = (key: string) => Object.entries(event.headers).find(([name]) => name.toLowerCase() === key)?.[1];
+      const account = previous?.account ?? header("chatgpt-account-id");
+      const requestID = account && account !== selected.account
+        ? crypto.randomUUID() : previous?.requestID ?? header("x-client-request-id");
+      sockets.set(event.sessionID, { account: selected.account, requestID });
       for (const name of Object.keys(event.headers)) {
         if (["authorization", "chatgpt-account-id", "x-client-request-id"].includes(name.toLowerCase())) delete event.headers[name];
       }
       event.headers.authorization = selected.authorization;
       event.headers["chatgpt-account-id"] = selected.account;
-      // Changing the handshake headers makes OpenCode open a new socket before sending this request.
-      event.headers["x-client-request-id"] = crypto.randomUUID();
+      if (requestID) event.headers["x-client-request-id"] = requestID;
     },
     send(event: WebSocketEvent & { frame: string }) {
       if (event.kind !== "primary") return;
@@ -423,6 +431,7 @@ export function createSubscriptionRouter(settings: PrioritySettings, integration
       event.decision = alternative ? { retry: true, delay: 0 } : { retry: false };
     },
     forget(sessionID: string) {
+      sockets.delete(sessionID);
       attempts.delete(sessionID);
       rejectedModels.delete(sessionID);
     },

@@ -9,7 +9,11 @@ export default {
     id: "subscription-fallback",
     async setup(ctx) {
         const settings = createPrioritySettings({
-            read: async (key, provider) => (await readConfigOrder(provider)) ?? ctx.options.accountOrder?.[provider] ?? ctx.storage.get(key),
+            read: async (key, provider) => (await readConfigOrder(provider).catch(error => {
+                if (error instanceof SyntaxError)
+                    return undefined; // Host options already include JSONC comments and trailing commas.
+                throw error;
+            })) ?? ctx.options.accountOrder?.[provider] ?? ctx.storage.get(key),
             write: async (_key, value, provider) => {
                 await saveConfigOrder(provider, value);
             },
