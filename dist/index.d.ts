@@ -34,6 +34,7 @@ interface Context {
             types: readonly string[];
             signal: AbortSignal;
         }): AsyncIterable<{
+            type: string;
             data: {
                 sessionID: string;
             };

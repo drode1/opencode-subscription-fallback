@@ -365,6 +365,8 @@ export function createSubscriptionRouter(settings: PrioritySettings, integration
       const account = previous?.account ?? header("chatgpt-account-id");
       const requestID = account && account !== selected.account
         ? crypto.randomUUID() : previous?.requestID ?? header("x-client-request-id");
+      sockets.delete(event.sessionID);
+      if (sockets.size >= 512) sockets.delete(sockets.keys().next().value!);
       sockets.set(event.sessionID, { account: selected.account, requestID });
       for (const name of Object.keys(event.headers)) {
         if (["authorization", "chatgpt-account-id", "x-client-request-id"].includes(name.toLowerCase())) delete event.headers[name];
@@ -430,8 +432,10 @@ export function createSubscriptionRouter(settings: PrioritySettings, integration
       attempts.delete(event.sessionID);
       event.decision = alternative ? { retry: true, delay: 0 } : { retry: false };
     },
-    forget(sessionID: string) {
+    removeSocket(sessionID: string) {
       sockets.delete(sessionID);
+    },
+    forget(sessionID: string) {
       attempts.delete(sessionID);
       rejectedModels.delete(sessionID);
     },

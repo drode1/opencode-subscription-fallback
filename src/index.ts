@@ -19,7 +19,7 @@ interface Context {
     hook<K extends keyof HttpHooks>(name: K, handler: HttpHooks[K], options: { providerID: string }): Promise<unknown>;
   };
   event: {
-    subscribe(options: { types: readonly string[]; signal: AbortSignal }): AsyncIterable<{ data: { sessionID: string } }>;
+    subscribe(options: { types: readonly string[]; signal: AbortSignal }): AsyncIterable<{ type: string; data: { sessionID: string } }>;
   };
   rpc: { register(contract: unknown, methods: {
     providers(input: object):Promise<{provider:SubscriptionProvider; title:string}[]>;
@@ -141,6 +141,7 @@ export default {
     const types=["session.execution.failed","session.execution.succeeded","session.execution.interrupted","session.deleted"];
     void (async()=>{for await(const event of ctx.event.subscribe({types,signal:controller.signal})) {
       for (const forget of cleanup) forget(event.data.sessionID);
+      if (event.type === "session.deleted") router.removeSocket(event.data.sessionID);
     }})().catch(()=>undefined);
     for (const provider of ctx.options.enabledProviders ?? []) {
       if (await ready(provider,await settings.get(provider)).catch(()=>false)) await activate(provider);

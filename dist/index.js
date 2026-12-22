@@ -115,6 +115,8 @@ export default {
             for await (const event of ctx.event.subscribe({ types, signal: controller.signal })) {
                 for (const forget of cleanup)
                     forget(event.data.sessionID);
+                if (event.type === "session.deleted")
+                    router.removeSocket(event.data.sessionID);
             }
         })().catch(() => undefined);
         for (const provider of ctx.options.enabledProviders ?? []) {

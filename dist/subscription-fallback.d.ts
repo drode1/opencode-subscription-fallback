@@ -96,6 +96,7 @@ export declare function createSubscriptionRouter(settings: PrioritySettings, int
         frame: string;
     }): void;
     retry(event: RetryEvent): Promise<void>;
+    removeSocket(sessionID: string): void;
     forget(sessionID: string): void;
 };
 export {};

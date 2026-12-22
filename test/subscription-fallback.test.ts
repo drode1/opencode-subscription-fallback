@@ -344,7 +344,9 @@ test("Codex WebSocket повторяет отказавший primary с рез�
   assert.equal(initial.headers["x-client-request-id"], "native-id");
   router.send({ ...context, frame: JSON.stringify({ type: "response.create", model: model.id }) });
   router.receive({ ...context, frame: JSON.stringify({ type: "response.completed" }) });
+  router.forget(context.sessionID);
   const again = handshake();
+  again.headers["x-client-request-id"] = "different-native-id";
   await router.handshake(again);
   assert.equal(again.headers["x-client-request-id"], "native-id");
   assert.equal(initial.headers.authorization, "Bearer codex-0");
@@ -367,6 +369,16 @@ test("Codex WebSocket повторяет отказавший primary с рез�
   assert.equal(reserve.headers["chatgpt-account-id"], "account-1");
   assert.notEqual(reserve.headers["x-client-request-id"], initial.headers["x-client-request-id"]);
   assert.deepEqual(reserve.model, initial.model);
+  router.forget(context.sessionID);
+  const nextTurn = handshake();
+  await router.handshake(nextTurn);
+  assert.equal(nextTurn.headers["x-client-request-id"], reserve.headers["x-client-request-id"]);
+  router.forget(context.sessionID);
+  router.removeSocket(context.sessionID);
+  const recreated = handshake();
+  recreated.headers["x-client-request-id"] = "new-session-id";
+  await router.handshake(recreated);
+  assert.equal(recreated.headers["x-client-request-id"], "new-session-id");
 });
 
 test("Codex WebSocket повторяет подтверждённый лимит своего ответа только до вывода", async (context) => {
