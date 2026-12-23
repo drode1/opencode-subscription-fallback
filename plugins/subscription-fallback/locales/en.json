@@ -1,9 +1,9 @@
 {
-  "panelDescription": "Account order and fallback when limits are reached",
+  "panelDescription": "Account order and failover on limits",
   "unknownPlan": "Unknown plan",
   "loadError": "Could not load accounts. Retry",
   "saveError": "Order not saved. Refresh",
-  "title": "Subscription priority",
+  "title": "Subscription Fallback",
   "open": "Open subscription priority",
   "loading": "Loading accounts…",
   "empty": "No provider has two connected accounts available.",

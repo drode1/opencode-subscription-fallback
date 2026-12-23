@@ -1,9 +1,9 @@
 {
-  "panelDescription": "Порядок аккаунтов и переключение при лимитах",
+  "panelDescription": "Account order and failover on limits",
   "unknownPlan": "Тариф неизвестен",
   "loadError": "Не удалось загрузить аккаунты. Повторить",
   "saveError": "Порядок не сохранён. Обновить",
-  "title": "Приоритет подписок",
+  "title": "Subscription Fallback",
   "open": "Открыть приоритет подписок",
   "loading": "Загрузка аккаунтов…",
   "empty": "Нет провайдеров с двумя доступными аккаунтами.",

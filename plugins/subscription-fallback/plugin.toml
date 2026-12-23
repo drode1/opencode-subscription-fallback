@@ -3,4 +3,4 @@ name = "Subscription Fallback"
 version = "0.5.11"
 contract = "1.19"
 capabilities = ["server-write"]
-description = "Порядок аккаунтов и переключение при лимитах"
+description = "Account order and failover on limits"

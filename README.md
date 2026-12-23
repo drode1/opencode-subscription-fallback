@@ -11,7 +11,7 @@ A plugin for OpenCode 2.x that switches between your subscriptions of one provid
 
 ## Rune
 
-The server-side fallback works only in OpenCode 2.x. Rune has a **Settings → Subscription Priority** page that shows the connections, lets you reorder them and saves the order through the plugin's RPC. It does not intercept Rune's native requests.
+The server-side fallback works only in OpenCode 2.x. Rune has a **Settings → Subscription Fallback** page that shows the connections, lets you reorder them and saves the order through the plugin's RPC. It does not intercept Rune's native requests.
 
 ## Subscription order
 
