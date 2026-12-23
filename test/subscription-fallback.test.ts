@@ -104,8 +104,10 @@ test("Серверный Codex HTTP повторяет provider.quota на ре�
   now += 346941000 - 1;
   const last = await request("gpt20");
   await hooks.get("http.response")({ ...last, response: quota() });
-  await hooks.get("retry")(retry);
-  assert.deepEqual(retry.decision, { retry: false });
+  // OpenCode builds a new event for every retry.
+  const again = { ...retry, decision: { retry: true, delay: 5 } };
+  await hooks.get("retry")(again);
+  assert.deepEqual(again.decision, { retry: false });
   now++;
   await request("chatgpt");
 });
@@ -621,6 +623,23 @@ test("Codex WebSocket не меняет request id и сокет, пока ак�
   const untouched = handshake("native", { ...native });
   await router.handshake(untouched);
   assert.deepEqual(untouched.headers, native);
+});
+
+test("Ротация аккаунта выполняется один раз на событие, кто бы ни вызвал её первым", async () => {
+  const { rotation } = await import("../dist/rotation.js");
+  let calls = 0;
+  const switched = rotation(["openai"], async event => { calls++; event.decision = { retry: true, delay: 0 }; });
+  const event = { model: { providerID: "openai", id: "m" }, decision: { retry: true, delay: 5 } };
+  assert.equal(await switched(event), true);
+  event.decision = { retry: true, delay: 7 };
+  assert.equal(await switched(event), true);
+  assert.deepEqual(event.decision, { retry: true, delay: 7 });
+  assert.equal(calls, 1);
+  assert.equal(await switched({ model: { providerID: "other", id: "m" }, decision: { retry: false } }), false);
+  const exhausted = rotation(["openai"], async event => { event.decision = { retry: false }; });
+  assert.equal(await exhausted({ model: { providerID: "openai", id: "m" }, decision: { retry: true, delay: 5 } }), false);
+  const untouched = rotation(["openai"], async () => {});
+  assert.equal(await untouched({ model: { providerID: "openai", id: "m" }, decision: { retry: true, delay: 5 } }), false);
 });
 
 test("Нечитаемый opencode.json не ломает загрузку плагина: предупреждение и порядок из параметров", async t => {

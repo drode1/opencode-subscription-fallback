@@ -3,6 +3,7 @@ import { createPrioritySettings, accountKey, migrateLegacyOrder } from "./settin
 import { readConfigOrder, saveConfigOrder } from "./config.js";
 import { nativePriority } from "./native-priority.js";
 import { PriorityRpc } from "./rpc.js";
+import { rotation, rotators } from "./rotation.js";
 export { createPrioritySettings } from "./settings.js";
 export { editSubscriptionPriority } from "./settings-ui.js";
 export default {
@@ -49,6 +50,14 @@ export default {
         const controller = new AbortController();
         const cleanup = new Set();
         const activating = new Map();
+        const registered = new Set();
+        async function registerRetry(providerIDs, retry) {
+            const rotate = rotation(providerIDs, retry);
+            for (const providerID of providerIDs)
+                await ctx.session.hook("retry", async (event) => { await rotate(event); }, { providerID });
+            registered.add(rotate);
+            rotators.add(rotate);
+        }
         async function providers() {
             const [{ data }, goID] = await Promise.all([ctx.integration.list(), goIntegration()]);
             const groups = [];
@@ -108,8 +117,8 @@ export default {
                     await ctx.session.hook("experimental.model.resolve", hooks.prepare, { providerID });
                     await ctx.session.hook("http.request", hooks.request, { providerID });
                     await ctx.session.hook("http.response", hooks.response, { providerID });
-                    await ctx.session.hook("retry", hooks.retry, { providerID });
                 }
+                await registerRetry(ids, hooks.retry);
                 enabled.add(provider);
                 return;
             }
@@ -120,7 +129,7 @@ export default {
                 await ctx.session.hook("experimental.ws.handshake", router.handshake, { providerID });
                 await ctx.session.hook("experimental.ws.send", router.send, { providerID });
                 await ctx.session.hook("experimental.ws.receive", router.receive, { providerID });
-                await ctx.session.hook("retry", router.retry, { providerID });
+                await registerRetry([providerID], router.retry);
             }
             enabled.add(provider);
             if (provider === "codex") {
@@ -193,6 +202,10 @@ export default {
                 return { saved: true };
             },
         });
-        return () => controller.abort();
+        return () => {
+            controller.abort();
+            for (const rotate of registered)
+                rotators.delete(rotate);
+        };
     },
 };

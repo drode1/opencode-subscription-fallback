@@ -40,6 +40,8 @@ interface HttpHooks {
   "retry": (event: RetryEvent) => Promise<void>;
 }
 
+import { rotation, rotators, type Rotate } from "./rotation.js";
+
 export { createPrioritySettings } from "./settings.js";
 export { editSubscriptionPriority } from "./settings-ui.js";
 
@@ -83,6 +85,13 @@ export default {
     const controller = new AbortController();
     const cleanup = new Set<(sessionID:string)=>void>();
     const activating = new Map<SubscriptionProvider,Promise<void>>();
+    const registered = new Set<Rotate>();
+    async function registerRetry(providerIDs: readonly string[], retry: HttpHooks["retry"]) {
+      const rotate = rotation(providerIDs, retry);
+      for (const providerID of providerIDs) await ctx.session.hook("retry", async event => { await rotate(event); }, { providerID });
+      registered.add(rotate);
+      rotators.add(rotate);
+    }
     async function providers() {
       const [{data}, goID] = await Promise.all([ctx.integration.list(),goIntegration()]);
       const groups: {provider:SubscriptionProvider;title:string}[] = [];
@@ -133,8 +142,8 @@ export default {
           await ctx.session.hook("experimental.model.resolve",hooks.prepare,{providerID});
           await ctx.session.hook("http.request",hooks.request,{providerID});
           await ctx.session.hook("http.response",hooks.response,{providerID});
-          await ctx.session.hook("retry",hooks.retry,{providerID});
         }
+        await registerRetry(ids, hooks.retry);
         enabled.add(provider);
         return;
       }
@@ -145,7 +154,7 @@ export default {
         await ctx.session.hook("experimental.ws.handshake", router.handshake, { providerID });
         await ctx.session.hook("experimental.ws.send", router.send, { providerID });
         await ctx.session.hook("experimental.ws.receive", router.receive, { providerID });
-        await ctx.session.hook("retry", router.retry, { providerID });
+        await registerRetry([providerID], router.retry);
       }
       enabled.add(provider);
       if(provider==="codex"){
@@ -209,6 +218,9 @@ export default {
         return { saved: true };
       },
     });
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      for (const rotate of registered) rotators.delete(rotate);
+    };
   },
 };
