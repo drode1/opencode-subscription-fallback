@@ -45,4 +45,4 @@ MIT, см. [LICENSE](LICENSE).
 
 ## Скриншоты
 
-![Приоритет подписок в OpenCode Dev: три строки Codex с маркерами перетаскивания слева](docs/screenshots/subscription-priority.png)
+![Страница настроек Subscription Fallback в OpenCode Dev: три строки Codex с маркерами перетаскивания слева](docs/screenshots/subscription-priority.png)

@@ -45,4 +45,4 @@ MIT, see [LICENSE](LICENSE).
 
 ## Screenshots
 
-![Subscription priority in OpenCode Dev with drag handles on three Codex rows](docs/screenshots/subscription-priority.png)
+![Subscription Fallback settings page in OpenCode Dev with drag handles on three Codex rows](docs/screenshots/subscription-priority.png)
