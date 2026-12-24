@@ -1,6 +1,6 @@
 id = "subscription-fallback"
 name = "Subscription Fallback"
-version = "0.5.13"
+version = "0.5.14"
 contract = "1.19"
 capabilities = ["server-write"]
 description = "Account order and failover on limits"
