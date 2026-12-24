@@ -13,6 +13,8 @@ A plugin for OpenCode 2.x that switches between your subscriptions of one provid
 
 The server-side fallback works only in OpenCode 2.x. Rune has a **Settings → Subscription Fallback** page that shows the connections, lets you reorder them and saves the order through the plugin's RPC. It does not intercept Rune's native requests.
 
+The package exports `./gui-experimental` as `plugins/subscription-fallback/plugin.toml`. Install and update the plugin from the Git package in `opencode.json`. Skip a manual copy into Desktop if the page already loaded from Git. On first start allow the plugin in **Settings → Extensions → Plugins** if Rune shows `Waiting for your OK`, and confirm the `server-write` capability.
+
 ## Subscription order
 
 Give Codex and Go connections full email labels in OpenCode; ambiguous or shortened labels are excluded. In the shared OpenCode group, the server checks each connection against the official Go usage endpoint using its API key or OAuth token. If the quota cannot be verified, the plan stays unknown.

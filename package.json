@@ -11,18 +11,20 @@
     "./tui": {
       "types": "./dist/tui.d.ts",
       "default": "./dist/tui.js"
-    }
+    },
+    "./gui-experimental": "./plugins/subscription-fallback/plugin.toml"
   },
   "files": [
     "dist",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "plugins/subscription-fallback"
   ],
   "engines": {
     "node": ">=22.18.0"
   },
   "scripts": {
     "bundle": "tsc -p tsconfig.json",
-    "test": "node --test test/settings.test.ts test/subscription-fallback.test.ts test/rune-sidebar.test.ts",
+    "test": "node --test test/settings.test.ts test/subscription-fallback.test.ts test/rune-sidebar.test.ts test/package-export.test.ts",
     "version:check": "bash .deploy/validate-versions.sh",
     "version:bump": "bash .deploy/bump-version.sh",
     "check": "npm run bundle && npm test && npm run version:check"
