@@ -1,6 +1,6 @@
 {
   "name": "opencode-subscription-fallback",
-  "version": "0.5.14",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "exports": {
