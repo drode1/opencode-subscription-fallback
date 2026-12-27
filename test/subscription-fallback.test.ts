@@ -6,7 +6,7 @@ import { registerHooks } from "node:module";
 import test from "node:test";
 import { createPrioritySettings, migrateLegacyOrder } from "../dist/settings.js";
 import { nativePriority } from "../dist/native-priority.js";
-import { accountDirectory, openCodePlan, createSubscriptionRouter } from "../dist/subscription-fallback.js";
+import { accountDirectory, openCodePlan, retryDelay, createSubscriptionRouter } from "../dist/subscription-fallback.js";
 
 const alpha = "same@one.invalid";
 const beta = "same@two.invalid";
@@ -110,6 +110,99 @@ test("Серверный Codex HTTP повторяет provider.quota на ре�
   assert.deepEqual(again.decision, { retry: false });
   now++;
   await request("chatgpt");
+});
+
+test("Go меняет аккаунт до смены модели только после подтверждённого HTTP 429", async t => {
+  const { default: plugin } = await import("../dist/index.js");
+  const { rotators } = await import("../dist/rotation.js");
+  const hooks = new Map();
+  const dispose = await plugin.setup({
+    options: { enabledProviders: ["go"], accountOrder: { go: [alpha, beta] } },
+    integration: {
+      async get() { return { data: { connections: [alpha, beta].map((label, id) =>
+        ({ type: "credential", method: "key", label, id: String(id) })) } }; },
+      connection: { async resolve({ id }) { return { type: "key", key: `go-${id}` }; } },
+    },
+    session: { async hook(name, handler, { providerID }) { if (providerID === "opencode-go") hooks.set(name, handler); } },
+    rpc: { async register() {} },
+    event: { async *subscribe() {} },
+  });
+  t.after(dispose);
+  const request = () => ({ ...event(), agent: "build", sessionID: "go" });
+  const retry = () => ({ ...request(), error: { type: "provider.quota" }, decision: { retry: false } });
+  const first = request();
+  await hooks.get("http.request")(first);
+  const early = retry();
+  await hooks.get("retry")(early);
+  assert.deepEqual(early.decision, { retry: false });
+  await hooks.get("http.response")({ ...first, response: new Response(null, { status: 429 }) });
+  const next = retry();
+  assert.ok((await Promise.all([...rotators].map(rotate => rotate(next)))).includes(true));
+  assert.deepEqual(next.decision, { retry: true, delay: 0 });
+  const second = request();
+  await hooks.get("http.request")(second);
+  assert.equal(second.request.headers.get("authorization"), "Bearer go-1");
+  await hooks.get("http.response")({ ...second, response: new Response(null, { status: 429 }) });
+  const exhausted = retry();
+  await hooks.get("retry")(exhausted);
+  assert.deepEqual(exhausted.decision, { retry: false });
+});
+
+test("HTTP учитывает наибольшую задержку провайдера и пропускает некорректные значения", () => {
+  const now = 1800000000000;
+  for (const headers of [
+    { "retry-after": "3600.5", "retry-after-ms": "4000000" },
+    { "retry-after": new Date(now + 4000000).toUTCString() },
+    { "x-ratelimit-reset": "4000" },
+    { "x-ratelimit-reset-ms": "4000000" },
+    { "x-ratelimit-reset": "1800004000" },
+    { "x-ratelimit-reset-ms": "1800004000000", "retry-after": "1" },
+  ]) {
+    assert.equal(retryDelay(new Response(null, { headers }), now), 4030000);
+  }
+  const headers = { "retry-after": "bad", "retry-after-ms": "1e100", "x-ratelimit-reset": "1799999999" };
+  assert.equal(retryDelay(new Response(null, { headers }), now), 1800000);
+});
+
+test("Codex HTTP и WS ждут до сброса исчерпанной квоты, не затрагивая Spark", async t => {
+  const start = 1800000000000;
+  let now = start;
+  t.mock.method(Date, "now", () => now);
+  for (const transport of ["http", "ws", "windows", "invalid"]) {
+    now = start;
+    const router = await fixture();
+    const request = () => event("https://chatgpt.com/backend-api/codex/responses", "openai");
+    const error = { code: "usage_limit_reached", resets_at: 1800007200, resets_in_seconds: 3600 };
+    if (transport === "ws") {
+      const route = { ...request(), sessionID: "ws", agent: "build" };
+      await router.handshake({ ...route, url: "wss://chatgpt.com/backend-api/codex/responses", headers: {} });
+      router.send({ ...route, frame: JSON.stringify({ type: "response.create", model: route.model.id }) });
+      router.receive({ ...route, frame: JSON.stringify({ type: "error", error }) });
+    } else {
+      const first = request();
+      await router.request(first);
+      const headers = {
+        "x-codex-primary-used-percent": transport === "windows" ? "100" : "75",
+        "x-codex-primary-reset-at": "1800007200",
+        "x-codex-secondary-used-percent": transport === "windows" ? "100" : "99",
+        "x-codex-secondary-reset-at": transport === "windows" ? "1800003600" : "1800090000",
+      };
+      const body = transport === "http" ? { error } : { error: { resets_in_seconds: 1e100, resets_at: -1 } };
+      await router.response({ ...first, response: Response.json(body, { status: 429, headers }) });
+    }
+    now += (transport === "invalid" ? 1800000 : 7200000) - 1;
+    const before = request();
+    await router.request(before);
+    assert.equal(before.request.headers.get("authorization"), "Bearer codex-1", transport);
+    const spark = request();
+    spark.model.id += "-spark";
+    await router.request(spark);
+    assert.equal(spark.request.headers.get("authorization"), "Bearer codex-0");
+    now++;
+    const after = request();
+    await router.request(after);
+    assert.equal(after.request.headers.get("authorization"), "Bearer codex-0", transport);
+  }
 });
 
 test("Запоздалый HTTP 429 не разрешает повтор другой попытки Codex", async () => {

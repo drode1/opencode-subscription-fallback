@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Добавил учёт `Retry-After`, `retry-after-ms` и заголовков сброса квоты при выборе следующего аккаунта. Для Codex сохраняю сбросы лимитов из тела ответа и окон квоты, а Go теперь участвует в общем повторе после подтверждённого 429.
+
 - Включил страницу настроек Rune в пакет: экспорт `./gui-experimental` указывает на `plugins/subscription-fallback/plugin.toml`, в поставку входят манифест, `init.js`, локализации и иконка.
 
 - Страница настроек в Rune называется `Subscription Fallback`, описание плагина: `Account order and failover on limits`.

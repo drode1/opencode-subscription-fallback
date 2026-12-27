@@ -114,13 +114,51 @@ export function codexPlan(credential) {
     return typeof name === "string" && /^[a-z][a-z0-9 -]{0,31}$/i.test(name) ? name : undefined;
 }
 export const minimumCooldown = 30 * 60_000;
+function resetDelay(value, unit, now) {
+    const n = Number(value);
+    // Providers send either Unix timestamps (in seconds or milliseconds) or relative delays.
+    if (n >= 1e12)
+        return n - now;
+    if (n >= 1e9)
+        return n * 1000 - now;
+    return n * unit;
+}
 export function retryDelay(response, now) {
-    const value = response.headers.get("retry-after");
-    if (!value)
-        return minimumCooldown;
-    const delay = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - now;
+    const headers = response.headers;
+    const value = headers.get("retry-after");
+    const delays = [
+        value && !Number.isFinite(Number(value)) ? Date.parse(value) - now : Number(value) * 1000,
+        Number(headers.get("retry-after-ms")),
+        resetDelay(headers.get("x-ratelimit-reset"), 1000, now),
+        resetDelay(headers.get("x-ratelimit-reset-ms"), 1, now),
+    ];
     // The next native attempt may run after the full Retry-After delay.
-    return Number.isFinite(delay) ? Math.max(minimumCooldown, delay + 30_000) : minimumCooldown;
+    let delay = minimumCooldown;
+    for (const hint of delays) {
+        const buffered = Math.ceil(hint) + 30_000;
+        if (Number.isSafeInteger(now + buffered))
+            delay = Math.max(delay, buffered);
+    }
+    return delay;
+}
+function codexReset(now, error, headers) {
+    let until = now + minimumCooldown;
+    function extend(seconds, base) {
+        if (typeof seconds !== "number" || seconds <= 0)
+            return;
+        const target = base + Math.ceil(seconds * 1000);
+        if (Number.isSafeInteger(target))
+            until = Math.max(until, target);
+    }
+    extend(error?.resets_at, 0);
+    extend(error?.resets_in_seconds, now);
+    // Capacity errors can include snapshots of plan windows that still have quota.
+    for (const window of ["primary", "secondary"]) {
+        const used = Number(headers?.get(`x-codex-${window}-used-percent`));
+        if (used === 100)
+            extend(Number(headers?.get(`x-codex-${window}-reset-at`)), 0);
+    }
+    return until;
 }
 export function createSubscriptionRouter(settings, integrations, warn = () => { }) {
     const cooldowns = new Map();
@@ -252,7 +290,7 @@ export function createSubscriptionRouter(settings, integrations, warn = () => { 
             const provider = providerFor(event);
             if (!provider || !event.request.headers.get("authorization")?.startsWith("Bearer "))
                 return;
-            const attempt = provider === "codex" && event.sessionID ? beginAttempt(event, "http") : undefined;
+            const attempt = event.sessionID ? beginAttempt(event, "http") : undefined;
             const selected = await select(provider, event);
             if (!selected) {
                 if (attempt && attempts.get(event.sessionID) === attempt && attempt.stage === "sent")
@@ -276,14 +314,9 @@ export function createSubscriptionRouter(settings, integrations, warn = () => { 
             if (event.response.status === 429) {
                 const now = Date.now();
                 cool(selection.bucket, now + retryDelay(event.response, now));
-                if (provider !== "codex")
-                    return;
-                const body = await event.response.clone().json().catch(() => null);
-                const error = body?.error ?? body;
-                const seconds = error?.resets_in_seconds;
-                if ((error?.type === "usage_limit_reached" || error?.code === "usage_limit_reached")
-                    && typeof seconds === "number" && seconds > 0 && Number.isSafeInteger(now + seconds * 1000)) {
-                    cool(selection.bucket, now + seconds * 1000);
+                if (provider === "codex") {
+                    const body = await event.response.clone().json().catch(() => null);
+                    cool(selection.bucket, codexReset(now, body?.error ?? body, event.response.headers));
                 }
                 if (attempt && matchingAttempt(event) === attempt && attempt.stage === "sent")
                     attempt.stage = "limited";
@@ -291,7 +324,7 @@ export function createSubscriptionRouter(settings, integrations, warn = () => { 
             }
             if (!attempt || matchingAttempt(event) !== attempt || attempt.stage !== "sent")
                 return;
-            if (event.response.status < 400 || event.response.status >= 500) {
+            if (provider !== "codex" || event.response.status < 400 || event.response.status >= 500) {
                 attempts.delete(event.sessionID);
                 return;
             }
@@ -383,7 +416,7 @@ export function createSubscriptionRouter(settings, integrations, warn = () => { 
                     && frame.type === "response.failed" && responseID === attempt.responseID);
                 if (beforeOutput && !hasOutput
                     && (frame.status === 429 || frame.status_code === 429 || limits.has(error?.code) || limits.has(error?.type))) {
-                    cool(attempt.bucket, Date.now() + Math.max(minimumCooldown, Number.isSafeInteger(error?.resets_in_seconds) ? error.resets_in_seconds * 1000 : 0));
+                    cool(attempt.bucket, codexReset(Date.now(), error));
                     attempt.stage = "limited";
                 }
                 else if (beforeOutput && !hasOutput && error?.code === "model_not_found"
@@ -418,7 +451,8 @@ export function createSubscriptionRouter(settings, integrations, warn = () => { 
             else if (stage !== "unsupported" || !accountModelError(event.error.message, event.model)) {
                 return;
             }
-            const alternative = await select("codex", event);
+            const provider = event.model.providerID === integrationIDs.go ? "go" : "codex";
+            const alternative = await select(provider, event);
             if (attempts.get(event.sessionID) !== attempt || attempt?.stage !== stage)
                 return;
             attempts.delete(event.sessionID);

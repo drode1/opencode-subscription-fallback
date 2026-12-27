@@ -129,12 +129,10 @@ export default {
                 await ctx.session.hook("experimental.ws.handshake", router.handshake, { providerID });
                 await ctx.session.hook("experimental.ws.send", router.send, { providerID });
                 await ctx.session.hook("experimental.ws.receive", router.receive, { providerID });
-                await registerRetry([providerID], router.retry);
             }
+            await registerRetry([providerID], router.retry);
+            cleanup.add(router.forget);
             enabled.add(provider);
-            if (provider === "codex") {
-                cleanup.add(router.forget);
-            }
         }
         const types = ["session.execution.failed", "session.execution.succeeded", "session.execution.interrupted", "session.deleted"];
         void (async () => {
