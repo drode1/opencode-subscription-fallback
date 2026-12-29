@@ -1,4 +1,4 @@
-import type { PriorityOption } from "./settings-ui.js";
+import type { PriorityAccount, PriorityOption } from "./settings-ui.js";
 import type { SubscriptionProvider } from "./settings.js";
 interface Location {
     directory: string;
@@ -24,7 +24,7 @@ interface TuiContext {
                 location: Location;
             }): Promise<{
                 order: readonly string[];
-                connected: readonly string[];
+                connected: readonly PriorityAccount[];
                 ambiguousLegacy: boolean;
                 ready: boolean;
                 routing: boolean;

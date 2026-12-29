@@ -21,8 +21,9 @@ module.exports = plugin.defineWindow(ctx => {
       const providers = await call(state.scope, "providers", {})
       state.groups = await Promise.all(providers.map(async ({provider, title}) => {
         const { connected, order, plans } = await call(state.scope, "get", {provider})
-        const accounts = [...new Set([...order, ...connected])].filter(x => connected.includes(x))
-        return {provider, title, accounts, connected, plans: plans ?? {}}
+        const directory = new Map(connected.map(account => [account.id, account]))
+        const accounts = [...new Set([...order, ...connected.map(account => account.id)])].filter(id => directory.has(id))
+        return {provider, title, accounts, connected:connected.map(account => account.id), directory, plans: plans ?? {}}
       }))
       state.error = ""
     } catch { state.error = "loadError" }
@@ -79,12 +80,14 @@ module.exports = plugin.defineWindow(ctx => {
       for (const account of group.accounts) {
         const index = group.connected.indexOf(account)
         const plan = group.plans[account]
+        const label = group.directory.get(account)?.label || account
+        const display = label === account ? label : `${label} [${account}]`
         const subscription = ({plus:"Plus", prolite:"Pro Lite"})[plan] || plan || i18n.T("unknownPlan")
         rows.push(ui.divider(), ui.dropZone({
           key:dragGroup+"-"+index, group:dragGroup, onDrop:view.Handler(e => drop(state, group, account, e))
         }, [
           ui.dragItem({group:dragGroup, data:String(index), disabled:!!state.saving}, [
-            tableRow(account, subscription)
+            tableRow(display, subscription)
           ])
         ]))
       }

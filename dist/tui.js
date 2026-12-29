@@ -26,8 +26,8 @@ export default Plugin.define({
                                 await ctx.ui.dialog.alert({
                                     title: "Приоритет подписок",
                                     message: connected.length
-                                        ? "Старый порядок неоднозначен. Выберите порядок по полным email."
-                                        : "Нет однозначных подключений с полным email в метке.",
+                                        ? "Старый порядок неоднозначен. Выберите подключения заново."
+                                        : "Нет доступных подключений.",
                                 });
                                 if (!connected.length)
                                     return;

@@ -1,4 +1,4 @@
-import { accountKey, emailKey } from "./settings.js";
+import { migrateLegacyOrder } from "./settings.js";
 import type { PrioritySettings, SubscriptionProvider } from "./settings.js";
 
 const integrationIDs = { codex: "openai", go: "opencode-go" } as const;
@@ -101,28 +101,18 @@ export async function accountDirectory(integrations: Integrations, provider: Sub
   if (provider !== "codex" && provider !== "go" && !/^provider:[a-zA-Z0-9_.-]+$/.test(provider)) throw Error("Неизвестный провайдер подписки.");
   const { data } = await integrations.get({ integrationID: provider === "codex" || provider === "go" ? integrationIDs[provider] : provider.slice(9) });
   const methods = provider === "codex" ? "oauth" : "key";
-  const matching = new Map<string, Connection[]>();
-  const migrationLabels: string[] = [];
+  const connections: Connection[] = [];
+  const byID = new Map<string, Connection>();
   for (const connection of data.connections) {
     if (connection.type !== "credential" || connection.status?.status === "needs_auth"
         || (!provider.startsWith("provider:") && connection.method !== undefined && connection.method !== methods)
+        || typeof connection.id !== "string" || !connection.id.trim()
         || typeof connection.label !== "string") continue;
-    migrationLabels.push(connection.label);
-    let email: string;
-    try {
-      email = accountKey(provider, connection.label);
-    } catch {
-      continue;
-    }
-    const group = matching.get(email) ?? [];
-    group.push(connection);
-    matching.set(email, group);
+    if (byID.has(connection.id)) continue;
+    byID.set(connection.id, connection);
+    connections.push(connection);
   }
-  const byEmail = new Map<string, Connection>();
-  for (const [email, connections] of matching) {
-    if (connections.length === 1) byEmail.set(email, connections[0]);
-  }
-  return { byEmail, migrationLabels };
+  return { connections, byID };
 }
 
 export async function openCodePlan(credential: Credential | undefined, signal: AbortSignal) {
@@ -249,16 +239,17 @@ export function createSubscriptionRouter(settings: PrioritySettings, integration
   }
 
   async function select(provider: SubscriptionProvider, { model, sessionID }: Pick<WebSocketEvent, "model" | "sessionID">): Promise<Selection | undefined> {
-    const order = await settings.get(provider).catch(() => []);
-    if (!order.length) return;
     const accounts = await accountDirectory(integrations, provider).catch(() => undefined);
     if (!accounts) return;
+    const saved = await settings.get(provider).catch(() => []);
+    const order = migrateLegacyOrder(saved, accounts.connections) ?? saved;
+    if (!order.length) return;
     for (const [key, until] of cooldowns) {
       if (until <= Date.now()) cooldowns.delete(key);
     }
     const pool = provider === "codex" && model.id.endsWith("-spark") ? "spark" : "default";
-    for (const email of order) {
-      const connection = accounts.byEmail.get(emailKey(email));
+    for (const id of order) {
+      const connection = accounts.byID.get(id);
       if (!connection) continue;
       const credential = await resolve(provider, connection);
       if (!credential) continue;
@@ -317,15 +308,17 @@ export function createSubscriptionRouter(settings: PrioritySettings, integration
   }
 
   return {
-    async ready(provider: SubscriptionProvider, order: readonly string[], byEmail?: ReadonlyMap<string, Connection>) {
+    async ready(provider: SubscriptionProvider, order: readonly string[], byID?: ReadonlyMap<string, Connection>) {
       if (order.length < 2) return false;
-      const accounts = byEmail ?? (await accountDirectory(integrations, provider).catch(() => undefined))?.byEmail;
-      if (!accounts) return false;
+      const directory = byID ?? (await accountDirectory(integrations, provider).catch(() => undefined))?.byID;
+      if (!directory) return false;
+      const saved = [...order];
+      const orderIDs = migrateLegacyOrder(saved, [...directory.values()]) ?? saved;
       // One expired or missing account must not disable switching between the others.
       const distinct = new Set<string>();
       let skipped = 0;
-      for (const email of order) {
-        const connection = accounts.get(emailKey(email));
+      for (const id of orderIDs) {
+        const connection = directory.get(id);
         const credential = connection && await resolve(provider, connection);
         if (!connection || !credential) {
           skipped++;
@@ -333,7 +326,7 @@ export function createSubscriptionRouter(settings: PrioritySettings, integration
         }
         distinct.add(credential.account ?? connection.id);
       }
-      if (skipped) warn(`${provider}: ${skipped} of ${order.length} accounts have no usable credential and are skipped`);
+      if (skipped) warn(`${provider}: ${skipped} of ${orderIDs.length} accounts have no usable credential and are skipped`);
       return distinct.size >= 2;
     },
     async request(event: RequestEvent) {

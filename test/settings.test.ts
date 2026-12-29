@@ -8,8 +8,8 @@ import { createPrioritySettings } from "../dist/settings.js";
 import { editSubscriptionPriority } from "../dist/settings-ui.js";
 
 const goKey = "subscription-fallback.priority.go.v1";
-const firstEmail = "same@example.test";
-const secondEmail = "same@example.invalid";
+const firstID = "connection-1";
+const secondID = "connection-2";
 
 function fixture(values = new Map<string, unknown>()) {
   const writes: string[] = [];
@@ -25,10 +25,10 @@ function fixture(values = new Map<string, unknown>()) {
   return { storage, writes };
 }
 
-test("Диалог сохраняет перестановку полных email отдельно для каждого провайдера", async () => {
-  const { storage, writes } = fixture(new Map([[goKey, [firstEmail, secondEmail]]]));
+test("Диалог сохраняет стабильные ID отдельно для каждого провайдера", async () => {
+  const { storage, writes } = fixture(new Map([[goKey, [firstID, secondID]]]));
   const settings = createPrioritySettings(storage);
-  await settings.save("codex", [firstEmail]);
+  await settings.save("codex", [firstID]);
   const selections = ["1", "0", "save"];
   const displayed = [];
 
@@ -40,18 +40,18 @@ test("Диалог сохраняет перестановку полных emai
   });
 
   assert.deepEqual(displayed, [
-    [firstEmail, secondEmail, "Сохранить"],
-    [`1. ${firstEmail}`, `2. ${secondEmail}`],
-    [secondEmail, firstEmail, "Сохранить"],
+    [firstID, secondID, "Сохранить"],
+    [`1. ${firstID}`, `2. ${secondID}`],
+    [secondID, firstID, "Сохранить"],
   ]);
   const reopened = createPrioritySettings(storage);
-  assert.deepEqual(await reopened.get("go"), [secondEmail, firstEmail]);
-  assert.deepEqual(await reopened.get("codex"), [firstEmail]);
+  assert.deepEqual(await reopened.get("go"), [secondID, firstID]);
+  assert.deepEqual(await reopened.get("codex"), [firstID]);
   assert.deepEqual(writes, ["subscription-fallback.priority.codex.v1", goKey]);
 });
 
 test("Закрытие диалога после перестановки не сохраняет черновик", async () => {
-  const { storage, writes } = fixture(new Map([[goKey, [firstEmail, secondEmail]]]));
+  const { storage, writes } = fixture(new Map([[goKey, [firstID, secondID]]]));
   const settings = createPrioritySettings(storage);
   const selections = ["1", "0"];
 
@@ -61,52 +61,52 @@ test("Закрытие диалога после перестановки не �
     },
   });
 
-  assert.deepEqual(await settings.get("go"), [firstEmail, secondEmail]);
+  assert.deepEqual(await settings.get("go"), [firstID, secondID]);
   assert.deepEqual(writes, []);
 });
 
-test("Короткая метка и повтор email отклоняются до записи", async () => {
-  const { storage, writes } = fixture(new Map([[goKey, [firstEmail, secondEmail]]]));
+test("Пустой и повторяющийся ID отклоняются до записи", async () => {
+  const { storage, writes } = fixture(new Map([[goKey, [firstID, secondID]]]));
   const settings = createPrioritySettings(storage);
 
-  await assert.rejects(settings.save("go", [firstEmail, "same"]), /полный email/);
-  await assert.rejects(settings.save("go", [firstEmail, "same@EXAMPLE.TEST"]), /повторяется/);
-  assert.deepEqual(await settings.get("go"), [firstEmail, secondEmail]);
+  await assert.rejects(settings.save("go", [firstID, ""]), /непустой строкой/);
+  await assert.rejects(settings.save("go", [firstID, firstID]), /повторяется ID/);
+  assert.deepEqual(await settings.get("go"), [firstID, secondID]);
   assert.deepEqual(writes, []);
 });
 
-test("Сохранённая короткая метка не мигрирует при чтении", async () => {
-  const { storage, writes } = fixture(new Map([[goKey, ["same"]]]));
+test("Пустой сохранённый ID отклоняется при чтении", async () => {
+  const { storage, writes } = fixture(new Map([[goKey, [""]]]));
   const settings = createPrioritySettings(storage);
 
-  await assert.rejects(settings.get("go"), /полный email/);
-  assert.deepEqual(await storage.read(goKey), ["same"]);
+  await assert.rejects(settings.get("go"), /непустой строкой/);
+  assert.deepEqual(await storage.read(goKey), [""]);
   assert.deepEqual(writes, []);
 });
 
 test("Новое подключение попадает в сохранённый порядок только после явного добавления", async () => {
-  const { storage, writes } = fixture(new Map([[goKey, [firstEmail]]]));
+  const { storage, writes } = fixture(new Map([[goKey, [firstID]]]));
   const settings = createPrioritySettings(storage);
-  const actions = ["add", secondEmail, "1", "0", "save"];
+  const actions = ["add", secondID, "1", "0", "save"];
   await editSubscriptionPriority("go", settings, {
     async select(_title, options) {
       const action = actions.shift();
       assert.ok(options.some(({ value }) => value === action), `${action} отсутствует в диалоге`);
       return action;
     },
-  }, [firstEmail, secondEmail]);
-  assert.deepEqual(await settings.get("go"), [secondEmail, firstEmail]);
+  }, [firstID, secondID]);
+  assert.deepEqual(await settings.get("go"), [secondID, firstID]);
   assert.deepEqual(writes, [goKey]);
 });
 
 test("Отмена после добавления нового подключения сохраняет прежний порядок", async () => {
-  const { storage, writes } = fixture(new Map([[goKey, [firstEmail]]]));
+  const { storage, writes } = fixture(new Map([[goKey, [firstID]]]));
   const settings = createPrioritySettings(storage);
-  const actions = ["add", secondEmail];
+  const actions = ["add", secondID];
   await editSubscriptionPriority("go", settings, {
     async select() { return actions.shift(); },
-  }, [firstEmail, secondEmail]);
-  assert.deepEqual(await settings.get("go"), [firstEmail]);
+  }, [firstID, secondID]);
+  assert.deepEqual(await settings.get("go"), [firstID]);
   assert.deepEqual(writes, []);
 });
 
@@ -122,8 +122,8 @@ test("Чтение видит смену цели симлинка, сохран
   mkdirSync(folder);
   const path = join(folder, "opencode.json");
   await assert.rejects(readConfigOrder("codex"), { code: "ENOENT" });
-  const order = [firstEmail, secondEmail];
-  const reversed = [secondEmail, firstEmail];
+  const order = [firstID, secondID];
+  const reversed = [secondID, firstID];
   const config = (codex: string[]) => JSON.stringify({
     plugins: [{ package: "opencode-subscription-fallback", options: { accountOrder: { codex } } }],
   });
@@ -161,21 +161,21 @@ test("opencode.json с комментариями и висячими запят
     {
       "package": "opencode-subscription-fallback", /* закреплённая версия */
       "options": {
-        "accountOrder": { "go": ["${firstEmail}", "${secondEmail}",], },
+        "accountOrder": { "go": ["${firstID}", "${secondID}",], },
       },
     },
   ],
 }
 `;
   writeFileSync(path, text);
-  assert.deepEqual(await readConfigOrder("go"), [firstEmail, secondEmail]);
-  await saveConfigOrder("codex", [secondEmail, firstEmail]);
+  assert.deepEqual(await readConfigOrder("go"), [firstID, secondID]);
+  await saveConfigOrder("codex", [secondID, firstID]);
   const saved = readFileSync(path, "utf8");
   for (const part of ["// Отключённые плагины", '// { "package": "opencode-other" },', "/* закреплённая версия */", '"/* not a comment */"', "http://x//y"]) {
     assert.ok(saved.includes(part), part);
   }
-  assert.deepEqual(await readConfigOrder("go"), [firstEmail, secondEmail]);
-  assert.deepEqual(await readConfigOrder("codex"), [secondEmail, firstEmail]);
+  assert.deepEqual(await readConfigOrder("go"), [firstID, secondID]);
+  assert.deepEqual(await readConfigOrder("codex"), [secondID, firstID]);
 
   writeFileSync(path, `{
   "plugins": [
@@ -185,12 +185,12 @@ test("opencode.json с комментариями и висячими запят
   ]
 }
 `);
-  await saveConfigOrder("go", [firstEmail, secondEmail]);
+  await saveConfigOrder("go", [firstID, secondID]);
   const inserted = readFileSync(path, "utf8");
   assert.ok(inserted.includes("// без options") && inserted.includes("// запятая"));
-  assert.deepEqual(await readConfigOrder("go"), [firstEmail, secondEmail]);
+  assert.deepEqual(await readConfigOrder("go"), [firstID, secondID]);
 
   writeFileSync(path, '{"plugins":[{"package":"opencode-subscription-fallback"}]}');
-  await saveConfigOrder("go", [firstEmail]);
-  assert.deepEqual(await readConfigOrder("go"), [firstEmail]);
+  await saveConfigOrder("go", [firstID]);
+  assert.deepEqual(await readConfigOrder("go"), [firstID]);
 });

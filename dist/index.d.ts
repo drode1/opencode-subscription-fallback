@@ -50,7 +50,10 @@ interface Context {
                 provider: SubscriptionProvider;
             }): Promise<{
                 order: readonly string[];
-                connected: readonly string[];
+                connected: readonly {
+                    id: string;
+                    label: string;
+                }[];
                 plans?: Record<string, string>;
                 ambiguousLegacy: boolean;
                 ready: boolean;

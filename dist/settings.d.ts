@@ -7,7 +7,9 @@ export interface PrioritySettings {
     get(provider: SubscriptionProvider): Promise<readonly string[]>;
     save(provider: SubscriptionProvider, order: unknown): Promise<void>;
 }
-export declare function emailKey(label: unknown): string;
-export declare function accountKey(provider: SubscriptionProvider, label: unknown): string;
 export declare function createPrioritySettings(storage: PriorityStorage): PrioritySettings;
-export declare function migrateLegacyOrder(value: unknown, labels: readonly string[]): string[] | undefined;
+export interface LegacyConnection {
+    id: string;
+    label: string;
+}
+export declare function migrateLegacyOrder(value: unknown, connections: readonly LegacyConnection[]): string[] | undefined;

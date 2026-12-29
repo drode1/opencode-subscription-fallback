@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin/tui";
 import { PriorityRpc } from "./rpc.js";
 import { editSubscriptionPriority } from "./settings-ui.js";
-import type { PriorityDialog, PriorityOption } from "./settings-ui.js";
+import type { PriorityAccount, PriorityDialog, PriorityOption } from "./settings-ui.js";
 import type { SubscriptionProvider } from "./settings.js";
 
 interface Location { directory: string }
@@ -11,7 +11,7 @@ interface TuiContext {
   client: { rpc(contract: unknown): {
     providers(input:object,options:{location:Location}):Promise<{provider:SubscriptionProvider;title:string}[]>;
     get(input: { provider: SubscriptionProvider }, options: { location: Location }):
-      Promise<{ order: readonly string[]; connected: readonly string[]; ambiguousLegacy: boolean; ready: boolean; routing: boolean }>;
+      Promise<{ order: readonly string[]; connected: readonly PriorityAccount[]; ambiguousLegacy: boolean; ready: boolean; routing: boolean }>;
     save(input: { provider: SubscriptionProvider; order: unknown }, options: { location: Location }):
       Promise<{ saved: true }>;
   } };
@@ -52,8 +52,8 @@ export default Plugin.define({
               await ctx.ui.dialog.alert({
                 title: "Приоритет подписок",
                 message: connected.length
-                  ? "Старый порядок неоднозначен. Выберите порядок по полным email."
-                  : "Нет однозначных подключений с полным email в метке.",
+                  ? "Старый порядок неоднозначен. Выберите подключения заново."
+                  : "Нет доступных подключений.",
               });
               if (!connected.length) return;
             }

@@ -1,4 +1,4 @@
-import { accountKey, emailKey } from "./settings.js";
+import { migrateLegacyOrder } from "./settings.js";
 const integrationIDs = { codex: "openai", go: "opencode-go" };
 const goPaths = new Set([
     "/inference/go/v1/chat/completions",
@@ -33,31 +33,20 @@ export async function accountDirectory(integrations, provider) {
         throw Error("Неизвестный провайдер подписки.");
     const { data } = await integrations.get({ integrationID: provider === "codex" || provider === "go" ? integrationIDs[provider] : provider.slice(9) });
     const methods = provider === "codex" ? "oauth" : "key";
-    const matching = new Map();
-    const migrationLabels = [];
+    const connections = [];
+    const byID = new Map();
     for (const connection of data.connections) {
         if (connection.type !== "credential" || connection.status?.status === "needs_auth"
             || (!provider.startsWith("provider:") && connection.method !== undefined && connection.method !== methods)
+            || typeof connection.id !== "string" || !connection.id.trim()
             || typeof connection.label !== "string")
             continue;
-        migrationLabels.push(connection.label);
-        let email;
-        try {
-            email = accountKey(provider, connection.label);
-        }
-        catch {
+        if (byID.has(connection.id))
             continue;
-        }
-        const group = matching.get(email) ?? [];
-        group.push(connection);
-        matching.set(email, group);
+        byID.set(connection.id, connection);
+        connections.push(connection);
     }
-    const byEmail = new Map();
-    for (const [email, connections] of matching) {
-        if (connections.length === 1)
-            byEmail.set(email, connections[0]);
-    }
-    return { byEmail, migrationLabels };
+    return { connections, byID };
 }
 export async function openCodePlan(credential, signal) {
     if (!credential || credential.type === "external")
@@ -195,19 +184,20 @@ export function createSubscriptionRouter(settings, integrations, warn = () => { 
         return JSON.stringify([bucket, model.id]);
     }
     async function select(provider, { model, sessionID }) {
-        const order = await settings.get(provider).catch(() => []);
-        if (!order.length)
-            return;
         const accounts = await accountDirectory(integrations, provider).catch(() => undefined);
         if (!accounts)
+            return;
+        const saved = await settings.get(provider).catch(() => []);
+        const order = migrateLegacyOrder(saved, accounts.connections) ?? saved;
+        if (!order.length)
             return;
         for (const [key, until] of cooldowns) {
             if (until <= Date.now())
                 cooldowns.delete(key);
         }
         const pool = provider === "codex" && model.id.endsWith("-spark") ? "spark" : "default";
-        for (const email of order) {
-            const connection = accounts.byEmail.get(emailKey(email));
+        for (const id of order) {
+            const connection = accounts.byID.get(id);
             if (!connection)
                 continue;
             const credential = await resolve(provider, connection);
@@ -264,17 +254,19 @@ export function createSubscriptionRouter(settings, integrations, warn = () => { 
         }
     }
     return {
-        async ready(provider, order, byEmail) {
+        async ready(provider, order, byID) {
             if (order.length < 2)
                 return false;
-            const accounts = byEmail ?? (await accountDirectory(integrations, provider).catch(() => undefined))?.byEmail;
-            if (!accounts)
+            const directory = byID ?? (await accountDirectory(integrations, provider).catch(() => undefined))?.byID;
+            if (!directory)
                 return false;
+            const saved = [...order];
+            const orderIDs = migrateLegacyOrder(saved, [...directory.values()]) ?? saved;
             // One expired or missing account must not disable switching between the others.
             const distinct = new Set();
             let skipped = 0;
-            for (const email of order) {
-                const connection = accounts.get(emailKey(email));
+            for (const id of orderIDs) {
+                const connection = directory.get(id);
                 const credential = connection && await resolve(provider, connection);
                 if (!connection || !credential) {
                     skipped++;
@@ -283,7 +275,7 @@ export function createSubscriptionRouter(settings, integrations, warn = () => { 
                 distinct.add(credential.account ?? connection.id);
             }
             if (skipped)
-                warn(`${provider}: ${skipped} of ${order.length} accounts have no usable credential and are skipped`);
+                warn(`${provider}: ${skipped} of ${orderIDs.length} accounts have no usable credential and are skipped`);
             return distinct.size >= 2;
         },
         async request(event) {

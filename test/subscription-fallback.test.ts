@@ -8,8 +8,10 @@ import { createPrioritySettings, migrateLegacyOrder } from "../dist/settings.js"
 import { nativePriority } from "../dist/native-priority.js";
 import { accountDirectory, openCodePlan, retryDelay, createSubscriptionRouter } from "../dist/subscription-fallback.js";
 
-const alpha = "same@one.invalid";
-const beta = "same@two.invalid";
+const alpha = "0";
+const beta = "1";
+const alphaLabel = "same@one.invalid";
+const betaLabel = "same@two.invalid";
 const goUrl = "https://opencode.ai/inference/go/openai/v1/chat/completions";
 
 function event(url = goUrl, providerID = "opencode-go", kind = "primary") {
@@ -24,7 +26,7 @@ function event(url = goUrl, providerID = "opencode-go", kind = "primary") {
   };
 }
 
-async function fixture(oauth = (credential) => credential, labels = [alpha, beta]) {
+async function fixture(oauth = (credential) => credential, labels = [alphaLabel, betaLabel]) {
   const state = new Map();
   const settings = createPrioritySettings({
     async read(key) { return state.get(key); },
@@ -225,19 +227,27 @@ test("Запоздалый HTTP 429 не разрешает повтор дру�
 test("Исключение дубликата из TUI не делает короткую метку однозначной для миграции", async () => {
   const integrations = {
     async get() {
-      return { data: { connections: [alpha, alpha, beta].map((label, id) => ({
+      return { data: { connections: [alphaLabel, alphaLabel, betaLabel].map((label, id) => ({
         label, id: String(id), type: "credential", method: "oauth",
       })) } };
     },
   };
-  const { byEmail, migrationLabels } = await accountDirectory(integrations, "codex");
-  assert.deepEqual([...byEmail.values()].map(({ label }) => label), [beta]);
-  assert.equal(migrateLegacyOrder(["same"], migrationLabels), undefined);
-  assert.equal(migrateLegacyOrder([alpha], migrationLabels), undefined);
-  assert.deepEqual(migrateLegacyOrder([beta], migrationLabels), [beta]);
+  const { byID, connections } = await accountDirectory(integrations, "codex");
+  assert.deepEqual([...byID.values()].map(({ label }) => label), [alphaLabel, alphaLabel, betaLabel]);
+  assert.equal(migrateLegacyOrder(["same"], connections), undefined);
+  assert.equal(migrateLegacyOrder([alphaLabel], connections), undefined);
+  assert.deepEqual(migrateLegacyOrder([betaLabel], connections), ["2"]);
 });
 
-test("Точная короткая метка требует ручного выбора полного email", async () => {
+test("Коллизия старой метки и ID требует ручного выбора", () => {
+  const connections = [
+    { id: "user@example.invalid", label: "Team A" },
+    { id: "b", label: "user@example.invalid" },
+  ];
+  assert.equal(migrateLegacyOrder(["user@example.invalid"], connections), undefined);
+});
+
+test("Однозначная короткая метка мигрирует в стабильный ID", async () => {
   const full = "primary@example.invalid";
   const integrations = {
     async get() {
@@ -246,11 +256,10 @@ test("Точная короткая метка требует ручного в�
       })) } };
     },
   };
-  const { byEmail, migrationLabels } = await accountDirectory(integrations, "codex");
-  assert.deepEqual([...byEmail.values()].map(({ label }) => label), [full]);
-  assert.equal(migrateLegacyOrder(["primary"], migrationLabels), undefined);
-  assert.equal(migrateLegacyOrder(["primary"], ["primary"]), undefined);
-  assert.deepEqual(migrateLegacyOrder([full], migrationLabels), [full]);
+  const { byID, connections } = await accountDirectory(integrations, "codex");
+  assert.deepEqual([...byID.values()].map(({ label }) => label), [" Primary ", full]);
+  assert.deepEqual(migrateLegacyOrder(["primary"], connections), ["0"]);
+  assert.deepEqual(migrateLegacyOrder([full], connections), ["1"]);
 });
 
 test("Готовность и маршрутизация одинаково отклоняют непригодный Codex OAuth", async () => {
@@ -271,9 +280,10 @@ test("Готовность и маршрутизация одинаково от
 });
 
 test("Просроченный OAuth не выключает две действующие подписки", async () => {
-  const labels = [alpha, beta, "third@three.invalid"];
+  const labels = [alphaLabel, betaLabel, "third@three.invalid"];
+  const order = [alpha, beta, "2"];
   const router = await fixture(c => c.access === "codex-0" ? { ...c, expires: 0 } : c, labels);
-  assert.equal(await router.ready("codex", labels), true);
+  assert.equal(await router.ready("codex", order), true);
   const item = event("https://chatgpt.com/backend-api/codex/responses", "openai");
   await router.request(item);
   assert.equal(item.request.headers.get("authorization"), "Bearer codex-1");
@@ -365,12 +375,17 @@ test("Codex меняет OAuth и account id вместе, лимит Go его 
 });
 
 test("Миграция короткой метки требует единственного полного совпадения", () => {
-  assert.equal(migrateLegacyOrder(["same"], [alpha, beta]), undefined);
-  assert.deepEqual(migrateLegacyOrder(["same", "other@one.invalid"], [alpha, "other@one.invalid"]), [
-    alpha, "other@one.invalid",
+  const connections = [
+    { id: alpha, label: alphaLabel },
+    { id: beta, label: betaLabel },
+    { id: "2", label: "other@one.invalid" },
+  ];
+  assert.equal(migrateLegacyOrder(["same"], connections), undefined);
+  assert.deepEqual(migrateLegacyOrder([alphaLabel, "other@one.invalid"], connections), [
+    alpha, "2",
   ]);
-  assert.deepEqual(migrateLegacyOrder([beta, alpha], [alpha, beta]), [beta, alpha]);
-  assert.equal(migrateLegacyOrder(["unknown"], [alpha]), undefined);
+  assert.deepEqual(migrateLegacyOrder([beta, alpha], connections), [beta, alpha]);
+  assert.equal(migrateLegacyOrder(["unknown"], connections), undefined);
 });
 
 test("Codex повторяет отказ в модели на резерве по HTTP и WebSocket", async (context) => {
@@ -671,24 +686,29 @@ test("Go пропускает частный Console, просроченный O
 
 test("Истёкший токен одного аккаунта не выключает переключение между остальными", async () => {
   const third = "same@three.invalid";
+  const thirdID = "2";
   const state = new Map();
   const settings = createPrioritySettings({
     async read(key) { return state.get(key); },
     async write(key, value) { state.set(key, value); },
   });
-  await settings.save("codex", [alpha, third, beta]);
-  const accounts = [alpha, third, beta].map((label, id) => ({ label, id: String(id), type: "credential", method: "oauth" }));
+  await settings.save("codex", [alpha, thirdID, beta]);
+  const accounts = [
+    { label: alphaLabel, id: alpha, type: "credential", method: "oauth" },
+    { label: third, id: thirdID, type: "credential", method: "oauth" },
+    { label: betaLabel, id: beta, type: "credential", method: "oauth" },
+  ];
   const warnings = [];
   const router = createSubscriptionRouter(settings, {
     async get() { return { data: { connections: accounts } }; },
     connection: { async resolve(row) {
       return { type: "oauth", methodID: "chatgpt-browser", access: `codex-${row.id}`,
-        expires: row.id === "1" ? 0 : Date.now() + 10000, metadata: { accountId: `account-${row.id}` } };
+        expires: row.id === thirdID ? 0 : Date.now() + 10000, metadata: { accountId: `account-${row.id}` } };
     } },
   }, message => warnings.push(message));
-  assert.equal(await router.ready("codex", [alpha, third, beta]), true);
+  assert.equal(await router.ready("codex", [alpha, thirdID, beta]), true);
   assert.equal(warnings.length, 1);
-  assert.equal(await router.ready("codex", [alpha, third]), false);
+  assert.equal(await router.ready("codex", [alpha, thirdID]), false);
 });
 
 test("Codex WebSocket не меняет request id и сокет, пока аккаунт тот же", async () => {
@@ -751,11 +771,12 @@ test("Нечитаемый opencode.json не ломает загрузку пл
   process.env.XDG_CONFIG_HOME = dir;
   t.after(() => { if (previous === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = previous; });
   const warnings = t.mock.method(console, "warn", () => {});
-  const accounts = [alpha, beta].map((label, id) => ({ label, id: String(id), type: "credential", method: "oauth" }));
+  const accounts = [alphaLabel, betaLabel].map((label, id) => ({ label, id: String(id), type: "credential", method: "oauth" }));
+  const persisted = [];
   const hooks = new Map();
   const dispose = await plugin.setup({
-    options: { enabledProviders: ["codex", "provider:missing"], accountOrder: { codex: [alpha, beta] } },
-    storage: { async get() {} },
+    options: { enabledProviders: ["codex", "provider:missing"], accountOrder: { codex: [alphaLabel, betaLabel] } },
+    storage: { async get() {}, async set(key, value) { persisted.push([key, [...value]]); } },
     provider: { async list() { throw Error("catalog offline"); } },
     integration: {
       async get() { return { data: { connections: accounts } }; },
@@ -770,4 +791,5 @@ test("Нечитаемый opencode.json не ломает загрузку пл
   t.after(dispose);
   assert.ok(hooks.has("http.request"));
   assert.ok(warnings.mock.calls.some(({ arguments: [text] }) => text.includes("opencode.json")));
+  assert.deepEqual(persisted, [["subscription-fallback.priority.codex.v1", [alpha, beta]]]);
 });

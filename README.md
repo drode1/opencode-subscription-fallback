@@ -17,9 +17,11 @@ The package exports `./gui-experimental` as `plugins/subscription-fallback/plugi
 
 ## Subscription order
 
-Give Codex and Go connections full email labels in OpenCode; ambiguous or shortened labels are excluded. In the shared OpenCode group, the server checks each connection against the official Go usage endpoint using its API key or OAuth token. If the quota cannot be verified, the plan stays unknown.
+The order uses OpenCode's stable `connection.id` values. Labels and email addresses remain display data, and the Rune page shows a label together with its ID. New saves contain IDs, so a label change leaves the selected connection in the same position. An older order written with labels is migrated when every entry has one clear match; duplicate labels remain available for manual selection. The TUI and Rune page use the same ID order.
 
-In the OpenCode TUI run `/subscription-priority`, pick a provider, add and reorder subscriptions and press Save. The order is stored in the plugin entry of the global `opencode.json` under `options.accountOrder`. To migrate an old `codexAccountOrder`, pass it as the `legacyCodexAccountOrder` option.
+In the shared OpenCode group, the server checks each connection against the official Go usage endpoint using its API key or OAuth token. If the quota cannot be verified, the plan stays unknown.
+
+In the OpenCode TUI run `/subscription-priority`, pick a provider, add and reorder subscriptions and press Save. The order is stored in the plugin entry of the global `opencode.json` under `options.accountOrder`, keyed by provider and connection ID. To migrate an old `codexAccountOrder`, pass it as the `legacyCodexAccountOrder` option; the migrated value is saved as IDs when the global configuration contains the order.
 
 When a limit is hit, the account is skipped for at least 30 minutes, or longer if `Retry-After` says so.
 

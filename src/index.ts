@@ -1,6 +1,6 @@
 import { accountDirectory, codexPlan, openCodePlan, createSubscriptionRouter } from "./subscription-fallback.js";
 import type { Connection, Integrations, RequestEvent, RetryEvent, WebSocketEvent } from "./subscription-fallback.js";
-import { createPrioritySettings, accountKey, migrateLegacyOrder } from "./settings.js";
+import { createPrioritySettings, migrateLegacyOrder } from "./settings.js";
 import type { SubscriptionProvider } from "./settings.js";
 import { readConfigOrder, saveConfigOrder } from "./config.js";
 import { nativePriority } from "./native-priority.js";
@@ -24,10 +24,15 @@ interface Context {
   rpc: { register(contract: unknown, methods: {
     providers(input: object):Promise<{provider:SubscriptionProvider; title:string}[]>;
     get(input: { provider: SubscriptionProvider }): Promise<{
-      order: readonly string[]; connected: readonly string[]; plans?: Record<string,string>; ambiguousLegacy: boolean; ready: boolean; routing: boolean;
+      order: readonly string[]; connected: readonly {id:string; label:string}[]; plans?: Record<string,string>; ambiguousLegacy: boolean; ready: boolean; routing: boolean;
     }>;
     save(input: { provider: SubscriptionProvider; order: readonly string[] }): Promise<{ saved: true }>;
   }): Promise<unknown> };
+}
+
+interface AccountInfo {
+  id: string;
+  label: string;
 }
 
 interface HttpHooks {
@@ -63,12 +68,6 @@ export default {
         if ((error as { code?: string })?.code !== "ENOENT") warn("Cannot read the account order from opencode.json, using plugin options", error);
       }
     }
-    const settings = createPrioritySettings({
-      read: async (key,provider) => (await configOrder(provider)) ?? ctx.options.accountOrder?.[provider] ?? ctx.storage.get(key),
-      write: async (_key, value, provider) => {
-        await saveConfigOrder(provider, value);
-      },
-    });
     // Some catalogs bind OpenCode Go to the same integration as OpenCode.
     let goID: string | undefined;
     async function goIntegration() {
@@ -80,6 +79,41 @@ export default {
       get: async ({integrationID}) => ctx.integration.get({integrationID:integrationID === "opencode-go" ? await goIntegration() : integrationID}),
       connection: ctx.integration.connection,
     };
+    function sameOrder(value: unknown, order: readonly string[]) {
+      return Array.isArray(value) && value.length === order.length && value.every((entry, index) => entry === order[index]);
+    }
+    const settings = createPrioritySettings({
+      read: async (key,provider) => {
+        const configured = await configOrder(provider);
+        const optionOrder = ctx.options.accountOrder?.[provider];
+        const source = configured ?? optionOrder ?? await ctx.storage.get(key);
+        if (!Array.isArray(source) || !source.length) return source;
+        const directory = await accountDirectory(integrations, provider).catch(() => undefined);
+        const migrated = directory && migrateLegacyOrder(source, directory.connections);
+        if (!migrated) return source;
+        if (!sameOrder(source, migrated)) {
+          if (configured !== undefined || optionOrder !== undefined) {
+            try {
+              await saveConfigOrder(provider, migrated);
+              return migrated;
+            } catch (error) {
+              warn("Cannot migrate the saved account order", error);
+            }
+          }
+          if (typeof ctx.storage.set === "function") {
+            try {
+              await ctx.storage.set(key, migrated);
+            } catch (error) {
+              warn("Cannot persist the migrated account order", error);
+            }
+          }
+        }
+        return migrated;
+      },
+      write: async (_key, value, provider) => {
+        await saveConfigOrder(provider, value);
+      },
+    });
     const router = createSubscriptionRouter(settings, integrations, warn);
     const enabled = new Set<SubscriptionProvider>();
     const controller = new AbortController();
@@ -115,8 +149,8 @@ export default {
     async function ready(provider:SubscriptionProvider, order:readonly string[], directory?:ReadonlyMap<string,Connection>) {
       if (!provider.startsWith("provider:")) return router.ready(provider,order,directory);
       if (order.length < 2) return false;
-      const byEmail = directory ?? (await accountDirectory(integrations,provider)).byEmail;
-      const present = order.filter(label=>byEmail.has(label)).length;
+      const byID = directory ?? (await accountDirectory(integrations,provider)).byID;
+      const present = order.filter(id=>byID.has(id)).length;
       if (present < order.length) warn(`${provider}: ${order.length - present} of ${order.length} accounts are not connected and are skipped`);
       return present >= 2;
     }
@@ -175,44 +209,43 @@ export default {
     await ctx.rpc.register(PriorityRpc, {
       providers,
       async get({ provider }) {
-        const { byEmail, migrationLabels } = await accountDirectory(integrations, provider);
-        const labels = [...byEmail.values()].map(({ label }) => label).sort();
+        const { connections, byID } = await accountDirectory(integrations, provider);
+        const connected: AccountInfo[] = connections
+          .map(({ id, label }) => ({ id, label }))
+          .sort((a, b) => a.label.localeCompare(b.label) || a.id.localeCompare(b.id));
         const plans: Record<string,string> = {};
-        await Promise.all([...byEmail.values()].map(async connection => {
+        await Promise.all(connections.map(async connection => {
           if (provider === "go") {
-            plans[connection.label] = "OpenCode Go";
+            plans[connection.id] = "OpenCode Go";
             return;
           }
           if (provider !== "codex" && provider !== "provider:opencode") return;
           const cred = await ctx.integration.connection.resolve(connection).catch(() => undefined);
           const plan = provider === "codex" ? codexPlan(cred) : await openCodePlan(cred, controller.signal);
-          if (plan) plans[connection.label] = plan;
+          if (plan) plans[connection.id] = plan;
         }));
         const saved = await settings.get(provider);
         if (saved.length) {
-          const order = saved.flatMap((email) => {
-            const entry = byEmail.get(accountKey(provider,email));
-            return entry ? [entry.label] : [];
-          });
+          const order = saved.filter((id) => byID.has(id));
           return {
-            order, connected: labels, plans, ambiguousLegacy: false,
-            ready: await ready(provider,saved,byEmail), routing: enabled.has(provider),
+            order, connected, plans, ambiguousLegacy: order.length !== saved.length,
+            ready: await ready(provider,order,byID), routing: enabled.has(provider),
           };
         }
         const legacy = provider === "codex" ? ctx.options.legacyCodexAccountOrder : undefined;
-        const proposed = migrateLegacyOrder(legacy, migrationLabels);
+        const proposed = migrateLegacyOrder(legacy, connections);
         return {
-          order: proposed ?? [], connected: labels, plans, ambiguousLegacy: legacy !== undefined && proposed === undefined,
+          order: proposed ?? [], connected, plans, ambiguousLegacy: Array.isArray(legacy) && legacy.length > 0 && proposed === undefined,
           ready: false, routing: enabled.has(provider),
         };
       },
       async save({ provider, order }) {
-        const { byEmail } = await accountDirectory(integrations, provider);
-        if (!order.every((email) => byEmail.has(accountKey(provider,email)))) {
-          throw new Error("Метка подключения отсутствует или неоднозначна.");
+        const { byID } = await accountDirectory(integrations, provider);
+        if (!order.every((id) => byID.has(id))) {
+          throw new Error("ID подключения отсутствует или неоднозначен.");
         }
         await settings.save(provider, order);
-        if(await ready(provider,order,byEmail))await activate(provider);
+        if(await ready(provider,order,byID))await activate(provider);
         return { saved: true };
       },
     });

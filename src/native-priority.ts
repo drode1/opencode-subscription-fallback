@@ -1,3 +1,4 @@
+import { migrateLegacyOrder } from "./settings.js";
 import type { PrioritySettings, SubscriptionProvider } from "./settings.js";
 import { accountDirectory, minimumCooldown, retryDelay } from "./subscription-fallback.js";
 import type { Integrations, RequestEvent, RetryEvent, WebSocketEvent } from "./subscription-fallback.js";
@@ -13,11 +14,12 @@ export function nativePriority(provider: SubscriptionProvider, settings: Priorit
   let pending = Promise.resolve();
 
   async function select() {
-    const order = await settings.get(provider);
+    const {byID} = await accountDirectory(integrations,provider);
+    const saved = await settings.get(provider);
+    const order = migrateLegacyOrder(saved, [...byID.values()]) ?? saved;
     if (order.length < 2) return;
-    const {byEmail} = await accountDirectory(integrations,provider);
-    for (const label of order) {
-      const connection = byEmail.get(label);
+    for (const id of order) {
+      const connection = byID.get(id);
       if (!connection || (until.get(connection.id) ?? 0) > Date.now()) continue;
       const active = await integrations.connection.active(integrationID);
       if (active?.id !== connection.id) await activate(connection.id);

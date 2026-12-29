@@ -1,5 +1,3 @@
-const LOCAL_ATOM = /^[a-z0-9!#$%&'*+\/=?^_`{|}~-]+$/i;
-const DOMAIN_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 function storageKey(provider) {
     switch (provider) {
         case "codex":
@@ -11,45 +9,21 @@ function storageKey(provider) {
             throw new Error("Неизвестный провайдер подписки.");
     }
 }
-export function emailKey(label) {
-    const error = "Укажите полный email в метке подключения.";
-    if (typeof label !== "string" || label.length > 254) {
-        throw new Error(error);
-    }
-    const parts = label.split("@");
-    if (parts.length !== 2) {
-        throw new Error(error);
-    }
-    const [local, domain] = parts;
-    const domainLabels = domain.split(".");
-    if (local.length > 64 ||
-        !local.split(".").every((part) => LOCAL_ATOM.test(part)) ||
-        domainLabels.length < 2 ||
-        !domainLabels.every((part) => DOMAIN_LABEL.test(part))) {
-        throw new Error(error);
-    }
-    return `${local}@${domain.toLowerCase()}`;
-}
-export function accountKey(provider, label) {
-    if (!provider.startsWith("provider:"))
-        return emailKey(label);
-    if (typeof label !== "string" || !label.trim() || /[\x00-\x1f]/.test(label))
-        throw Error("Некорректная метка подключения.");
-    return label;
-}
-function validateOrder(value, provider = "codex") {
+function validateOrder(value) {
     if (!Array.isArray(value)) {
-        throw new Error("Приоритет должен быть списком полных email.");
+        throw new Error("Приоритет должен быть списком стабильных ID подключений.");
     }
-    const keys = new Set();
+    const ids = new Set();
     const order = [];
-    for (const label of value) {
-        const key = accountKey(provider, label);
-        if (keys.has(key)) {
-            throw new Error("В приоритете повторяется email.");
+    for (const valueEntry of value) {
+        if (typeof valueEntry !== "string" || !valueEntry.trim() || /[\x00-\x1f]/.test(valueEntry)) {
+            throw new Error("ID подключения должен быть непустой строкой.");
         }
-        keys.add(key);
-        order.push(label);
+        if (ids.has(valueEntry)) {
+            throw new Error("В приоритете повторяется ID подключения.");
+        }
+        ids.add(valueEntry);
+        order.push(valueEntry);
     }
     return order;
 }
@@ -57,19 +31,20 @@ export function createPrioritySettings(storage) {
     return {
         async get(provider) {
             const saved = await storage.read(storageKey(provider), provider);
-            return saved === undefined ? [] : validateOrder(saved, provider);
+            return saved === undefined ? [] : validateOrder(saved);
         },
         async save(provider, order) {
             const key = storageKey(provider);
-            await storage.write(key, validateOrder(order, provider), provider);
+            await storage.write(key, validateOrder(order), provider);
         },
     };
 }
-export function migrateLegacyOrder(value, labels) {
+export function migrateLegacyOrder(value, connections) {
     if (!Array.isArray(value) || !value.length) {
         return;
     }
     const result = [];
+    const used = new Set();
     for (const entry of value) {
         if (typeof entry !== "string") {
             return;
@@ -78,14 +53,32 @@ export function migrateLegacyOrder(value, labels) {
         if (!legacy) {
             return;
         }
-        const matches = labels.filter((label) => {
+        const exactLabels = connections.filter(({ label }) => label.trim().toLowerCase() === legacy);
+        const matches = exactLabels.length ? exactLabels : connections.filter(({ label }) => {
             const key = label.trim().toLowerCase();
-            return key === legacy || (!legacy.includes("@") && key.startsWith(`${legacy}@`));
+            return !legacy.includes("@") && key.startsWith(`${legacy}@`);
         });
+        const exact = connections.filter((connection) => connection.id === entry);
+        if (exact.length === 1) {
+            if (matches.some((connection) => connection.id !== exact[0].id)) {
+                return;
+            }
+            if (used.has(exact[0].id))
+                return;
+            used.add(exact[0].id);
+            result.push(exact[0].id);
+            continue;
+        }
+        if (exact.length > 1) {
+            return;
+        }
         if (matches.length !== 1) {
             return;
         }
-        result.push(matches[0]);
+        if (used.has(matches[0].id))
+            return;
+        used.add(matches[0].id);
+        result.push(matches[0].id);
     }
     try {
         return validateOrder(result);

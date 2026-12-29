@@ -6,4 +6,10 @@ export interface PriorityOption {
 export interface PriorityDialog {
     select(title: string, options: readonly PriorityOption[]): Promise<string | undefined>;
 }
-export declare function editSubscriptionPriority(provider: SubscriptionProvider, settings: PrioritySettings, dialog: PriorityDialog, connected?: readonly string[]): Promise<void>;
+export interface PriorityAccount {
+    id: string;
+    label: string;
+}
+type PriorityAccountInput = PriorityAccount | string;
+export declare function editSubscriptionPriority(provider: SubscriptionProvider, settings: PrioritySettings, dialog: PriorityDialog, connected?: readonly PriorityAccountInput[]): Promise<void>;
+export {};

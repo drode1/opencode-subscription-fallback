@@ -1,9 +1,14 @@
+function accountTitle(account) {
+    return account.label === account.id ? account.label : `${account.label} [${account.id}]`;
+}
 export async function editSubscriptionPriority(provider, settings, dialog, connected = []) {
     const order = [...await settings.get(provider)];
+    const accountsDirectory = connected.map((account) => typeof account === "string" ? { id: account, label: account } : account);
+    const byID = new Map(accountsDirectory.map((account) => [account.id, account]));
     const title = provider === "go" ? "Приоритет OpenCode Go" : provider === "codex" ? "Приоритет Codex" : `Приоритет ${provider.slice(9)}`;
     while (true) {
-        const accounts = order.map((email, index) => ({ title: email, value: String(index) }));
-        const available = connected.filter((email) => !order.includes(email));
+        const accounts = order.map((id, index) => ({ title: accountTitle(byID.get(id) ?? { id, label: id }), value: String(index) }));
+        const available = accountsDirectory.filter(({ id }) => !order.includes(id));
         const action = await dialog.select(title, [
             ...accounts,
             ...(available.length ? [{ title: "Добавить подписку", value: "add" }] : []),
@@ -17,8 +22,8 @@ export async function editSubscriptionPriority(provider, settings, dialog, conne
             return;
         }
         if (action === "add" && available.length) {
-            const choice = await dialog.select("Выберите подписку для добавления", available.map((email) => ({ title: email, value: email })));
-            if (choice && available.includes(choice))
+            const choice = await dialog.select("Выберите подписку для добавления", available.map((account) => ({ title: accountTitle(account), value: account.id })));
+            if (choice && available.some(({ id }) => id === choice))
                 order.push(choice);
             continue;
         }

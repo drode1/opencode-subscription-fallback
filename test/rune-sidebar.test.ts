@@ -75,7 +75,11 @@ test("Перетаскивание сохраняет порядок в opencode
   assert.match(JSON.stringify(render()),/Loading/);
   await loaded;
   assert.match(JSON.stringify(render()),/Codex/);
-  for (const value of ["Account","Subscription type",...labels]) assert.ok(JSON.stringify(render()).includes(JSON.stringify(value)));
+  assert.deepEqual(state.get("subscription-fallback.priority.go.v1"), ["0", "1"]);
+  assert.deepEqual(state.get("subscription-fallback.priority.codex.v1"), ["0", "1"]);
+  for (const value of ["Account","Subscription type",...labels.map((label, i) => `${label} [${i}]`)]) {
+    assert.ok(JSON.stringify(render()).includes(JSON.stringify(value)));
+  }
   const group=render().flat(Infinity).filter(node=>node?.group==="priority-go");
   assert.equal(group.length,2);
   assert.match(JSON.stringify(render()),/Unknown plan/);lang="ru";
@@ -84,21 +88,21 @@ test("Перетаскивание сохраняет порядок в opencode
   fail=true; await group[0].onDrop({data:"1",placement:"before"});
   assert.deepEqual(JSON.parse(readFileSync(path)),initial);
   fail=false; await group[0].onDrop({data:"1",placement:"before"});
-  assert.deepEqual(JSON.parse(readFileSync(path)).plugins[0].options.accountOrder,{go:labels.toReversed()});
-  assert.deepEqual((await methods.get({provider:"codex"})).order,labels);
+  assert.deepEqual(JSON.parse(readFileSync(path)).plugins[0].options.accountOrder,{go:["1","0"]});
+  assert.deepEqual((await methods.get({provider:"codex"})).order,["0","1"]);
   routed=null;
   assert.equal(render(),catalogs.ru.noSession);
   await group[0].onDrop({data:"1",placement:"after"});
-  assert.deepEqual((await methods.get({provider:"go"})).order,labels.toReversed());
+  assert.deepEqual((await methods.get({provider:"go"})).order,["1","0"]);
   const event = { kind: "primary", model: { providerID: "opencode-go", id: "fixture" },
     request: new Request("https://opencode.ai/inference/go/openai/v1/chat/completions", {
       method: "POST", headers: { authorization: "Bearer native" },
     }) };
   await request(event);
   assert.equal(event.request.headers.get("authorization"), "Bearer fixture-1");
-  await methods.save({provider:"provider:third",order:labels.toReversed()});
+  await methods.save({provider:"provider:third",order:["1","0"]});
   const third = await methods.get({provider:"provider:third"});
-  assert.deepEqual(third.order,labels.toReversed());
+  assert.deepEqual(third.order,["1","0"]);
   assert.equal(third.routing,true);
   await genericHooks.get("experimental.model.resolve")({...event, sessionID:"third-session", model:{providerID:"third-models",id:"fixture"}});
   assert.equal(activeID,"1");
