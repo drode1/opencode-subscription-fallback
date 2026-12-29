@@ -9,15 +9,15 @@
 
 A plugin for OpenCode 2.x that switches between your subscriptions of one provider. For Codex and Go the server picks an account for each request. For other integrations it switches the active connection before the main model request, after you save an order. The model and its variant stay the same.
 
-## Rune
+## OpenCode
 
-The server-side fallback works only in OpenCode 2.x. Rune has a **Settings → Subscription Fallback** page that shows the connections, lets you reorder them and saves the order through the plugin's RPC. It does not intercept Rune's native requests.
+The server-side fallback works only in OpenCode 2.x. OpenCode has a **Settings → Subscription Fallback** page that shows the connections, lets you reorder them and saves the order through the plugin's RPC. It does not intercept OpenCode's native requests.
 
-The package exports `./gui-experimental` as `plugins/subscription-fallback/plugin.toml`. Install and update the plugin from the Git package in `opencode.json`. Skip a manual copy into Desktop if the page already loaded from Git. On first start allow the plugin in **Settings → Extensions → Plugins** if Rune shows `Waiting for your OK`, and confirm the `server-write` capability.
+The package exports `./gui-experimental` as `plugins/subscription-fallback/plugin.toml`. Install and update the plugin from the Git package in `opencode.json`. Skip a manual copy into Desktop if the page already loaded from Git. On first start allow the plugin in **Settings → Extensions → Plugins** if OpenCode shows `Waiting for your OK`, and confirm the `server-write` capability.
 
 ## Subscription order
 
-The order uses OpenCode's stable `connection.id` values. Labels and email addresses remain display data, and the Rune page shows a label together with its ID. New saves contain IDs, so a label change leaves the selected connection in the same position. An older order written with labels is migrated when every entry has one clear match; duplicate labels remain available for manual selection. The TUI and Rune page use the same ID order.
+The order uses OpenCode's stable `connection.id` values. Labels and email addresses remain display data, and the OpenCode page shows a label together with its ID. New saves contain IDs, so a label change leaves the selected connection in the same position. An older order written with labels is migrated when every entry has one clear match; duplicate labels remain available for manual selection. The TUI and OpenCode page use the same ID order.
 
 In the shared OpenCode group, the server checks each connection against the official Go usage endpoint using its API key or OAuth token. If the quota cannot be verified, the plan stays unknown.
 

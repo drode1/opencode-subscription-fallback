@@ -11,7 +11,7 @@ const PANEL_FILES = [
   "plugins/subscription-fallback/icons/priority-list.svg",
 ];
 
-test("Пакет экспортирует страницу Rune и включает все файлы панели", () => {
+test("Пакет экспортирует страницу OpenCode и включает все файлы панели", () => {
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
   assert.equal(pkg.exports["./gui-experimental"], "./plugins/subscription-fallback/plugin.toml");
   assert.ok(pkg.files.includes("plugins/subscription-fallback"));

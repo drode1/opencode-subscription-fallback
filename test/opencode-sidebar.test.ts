@@ -5,7 +5,7 @@ import { mkdirSync,mkdtempSync,writeFileSync,readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import test from "node:test";
 
-test("Панель Rune запрашивает только server-write для POST через Server.RpcAsync", () => {
+test("Панель OpenCode запрашивает только server-write для POST через Server.RpcAsync", () => {
   const manifest = readFileSync(new URL("../plugins/subscription-fallback/plugin.toml", import.meta.url), "utf8");
   assert.match(manifest, /^capabilities\s*=\s*\[\s*"server-write"\s*\]\s*$/m);
 });
