@@ -29,10 +29,20 @@
 
 ## Установка
 
-Используйте опубликованный тег, а не ветку `opencode-dist`. Тег указывает на коммит, в котором есть `dist/`.
+Ставьте и обновляйте плагин из Git-пакета в `opencode.json` по SSH с опубликованным тегом, а не из ветки `opencode-dist`. Тег указывает на коммит, в котором есть `dist/`.
 
 ```json
-"git+https://github.com/drode1/opencode-subscription-fallback.git#vX.Y.Z"
+"git+ssh://git@github.com/drode1/opencode-subscription-fallback.git#vX.Y.Z"
+```
+
+Не клонируйте и не копируйте файлы плагина вручную, не устанавливайте через `opencode-desktop --plugin-dir` и не удаляйте каталоги плагина для обновления.
+
+## Откат
+
+Для отката укажите в той же записи плагина `git+ssh://` в `opencode.json` ранее опубликованный тег и перезапустите OpenCode. Откат идёт через тот же Git-пакет и версию по тегу, без ручного клонирования, без `opencode-desktop --plugin-dir` и без удаления каталогов плагина через `rm -rf`. Посмотреть опубликованные теги без клонирования репозитория:
+
+```sh
+git ls-remote --tags git@github.com:drode1/opencode-subscription-fallback.git 'refs/tags/v*'
 ```
 
 ## Проверки

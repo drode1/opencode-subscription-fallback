@@ -29,10 +29,20 @@ When a limit is hit, the account is skipped for at least 30 minutes, or longer i
 
 ## Install
 
-Use a published tag, not the `opencode-dist` branch. The tag points to a commit that contains `dist/`.
+Install and update the plugin from the Git package in `opencode.json` using SSH and a published tag, not the `opencode-dist` branch. The tag points to a commit that contains `dist/`.
 
 ```json
-"git+https://github.com/drode1/opencode-subscription-fallback.git#vX.Y.Z"
+"git+ssh://git@github.com/drode1/opencode-subscription-fallback.git#vX.Y.Z"
+```
+
+Do not clone or copy plugin files manually, do not install with `opencode-desktop --plugin-dir`, and do not remove plugin directories to upgrade.
+
+## Rollback
+
+To roll back, change the versioned tag in the same `git+ssh://` plugin entry in `opencode.json` to a previously published tag, then restart OpenCode. Rollback uses the same Git package and versioned ref, so there is no manual cloning, no `opencode-desktop --plugin-dir`, and no `rm -rf` plugin deletion. To list published tags without cloning the repository:
+
+```sh
+git ls-remote --tags git@github.com:drode1/opencode-subscription-fallback.git 'refs/tags/v*'
 ```
 
 ## Checks
