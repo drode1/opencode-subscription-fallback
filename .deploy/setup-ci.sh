@@ -14,7 +14,7 @@ if [[ -f rust-toolchain.toml ]]; then
     sha256sum --check --status
   chmod +x "$installer"
   "$installer" -y --no-modify-path --profile minimal \
-    --default-toolchain "$channel" --target wasm32-unknown-unknown
+    --default-toolchain "$channel"
   printf '%s\n' "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 fi
 

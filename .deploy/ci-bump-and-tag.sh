@@ -34,7 +34,7 @@ create_release() {
   local tag=$1
   local payload body code
   payload=$(TAG="$tag" REF="$GITHUB_REF_NAME" python3 -c \
-    'import json, os; tag=os.environ["TAG"]; ref=os.environ["REF"]; print(json.dumps({"tag_name":tag,"target_commitish":ref,"name":"Релиз "+tag,"body":"Автоматический релиз из "+ref}, ensure_ascii=False))')
+    'import json, os; tag=os.environ["TAG"]; ref=os.environ["REF"]; print(json.dumps({"tag_name":tag,"target_commitish":ref,"name":"Релиз "+tag,"body":"PATCH: обратно совместимые исправления и подготовка выпуска. Автоматический релиз из "+ref}, ensure_ascii=False))')
   body=$(mktemp)
   code=$(curl -sS -o "$body" -w '%{http_code}' \
     --request POST \
@@ -116,6 +116,7 @@ if [[ -n $current_tag_ref ]]; then
 fi
 
 npm run bundle --if-present
+npm run bundle:sidecar --if-present
 mapfile -d '' -t stage_paths < <(python3 "$MANIFEST" paths "$ROOT" "$CONFIG")
 for path in "${stage_paths[@]}"; do
   [[ -e $path ]] || die "не найден файл выпуска: ${path}"
