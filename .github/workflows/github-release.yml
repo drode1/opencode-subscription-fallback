@@ -151,6 +151,10 @@ jobs:
             for (const file of require("./package.json").files || []) {
               if (!/[*?]/.test(file) && !fs.existsSync(file)) throw Error("Missing: " + file)
             }'
+          if git ls-tree -d --name-only HEAD dist | grep -qx dist; then
+            git restore --source=HEAD --worktree -- dist
+            git diff --exit-code -- dist
+          fi
           out="$RUNNER_TEMP/packages"
           mkdir -p "$out"
           npm pack --ignore-scripts --pack-destination "$out"
