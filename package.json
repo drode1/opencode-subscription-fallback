@@ -24,10 +24,14 @@
   },
   "scripts": {
     "bundle": "tsc -p tsconfig.json",
-    "test": "node --test test/settings.test.ts test/subscription-fallback.test.ts test/opencode-sidebar.test.ts test/package-export.test.ts",
+    "bundle:sidecar": "node .deploy/build-sidecar.mjs --release",
+    "test": "npm run bundle:sidecar && node --test test/settings.test.ts test/subscription-fallback.test.ts test/opencode-sidebar.test.ts test/package-export.test.ts test/sidecar.test.ts",
+    "test:rust": "cargo test --locked --manifest-path rust/subscription-fallback-core/Cargo.toml",
+    "test:rust:fmt": "cargo fmt --all --manifest-path rust/subscription-fallback-core/Cargo.toml -- --check",
+    "test:rust:clippy": "cargo clippy --locked --manifest-path rust/subscription-fallback-core/Cargo.toml --all-targets -- -D warnings",
     "version:check": "bash .deploy/validate-versions.sh",
     "version:bump": "bash .deploy/bump-version.sh",
-    "check": "npm run bundle && npm test && npm run version:check"
+    "check": "npm run bundle && npm run test && npm run test:rust && npm run test:rust:fmt && npm run test:rust:clippy && npm run version:check"
   },
   "devDependencies": {
     "typescript": "5.9.3"

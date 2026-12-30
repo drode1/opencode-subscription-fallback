@@ -1,15 +1,8 @@
 import { migrateLegacyOrder } from "./settings.js";
 import type { PrioritySettings, SubscriptionProvider } from "./settings.js";
+import { subscriptionCoreCodexReset, subscriptionCoreMinimumCooldown, subscriptionCoreRetryDelay, subscriptionCoreRoute } from "./sidecar.js";
 
 const integrationIDs = { codex: "openai", go: "opencode-go" } as const;
-const goPaths = new Set([
-  "/inference/go/v1/chat/completions",
-  "/inference/go/v1/messages",
-  "/inference/go/openai/v1/chat/completions",
-  "/inference/go/openai/v1/responses",
-  "/inference/go/anthropic/v1/messages",
-]);
-
 export interface Connection {
   id: string;
   label: string;
@@ -75,7 +68,6 @@ interface Attempt {
   expires: number;
 }
 
-const codexPath = "/backend-api/codex/responses";
 const limits = new Set(["usage_limit_reached", "rate_limit_exceeded", "insufficient_quota"]);
 const retryErrors = new Set(["provider.rate-limit", "provider.quota", "provider.chatgpt-limit", "provider.chatgpt-workspace-limit"]);
 
@@ -85,16 +77,9 @@ function accountModelError(message: unknown, model: Model) {
 }
 
 function providerFor(event: RequestEvent): SubscriptionProvider | undefined {
-  if (event.kind !== "primary" || event.request.method !== "POST") return;
-  const url = new URL(event.request.url);
-  if (url.username || url.password || url.search) return;
-  if (event.model.providerID === integrationIDs.go && url.origin === "https://opencode.ai" && goPaths.has(url.pathname)) {
-    return "go";
-  }
-  if (event.model.providerID === integrationIDs.codex && url.origin === "https://chatgpt.com"
-      && url.pathname === codexPath) {
-    return "codex";
-  }
+  const provider = subscriptionCoreRoute({ providerID: event.model.providerID, transport: "http", kind: event.kind,
+    method: event.request.method, url: event.request.url });
+  if (provider === "go" || provider === "codex") return provider;
 }
 
 export async function accountDirectory(integrations: Integrations, provider: SubscriptionProvider) {
@@ -161,49 +146,14 @@ export function codexPlan(credential: Credential | undefined) {
   return typeof name === "string" && /^[a-z][a-z0-9 -]{0,31}$/i.test(name) ? name : undefined;
 }
 
-export const minimumCooldown = 30 * 60_000;
-
-function resetDelay(value: string | null, unit: number, now: number) {
-  const n = Number(value);
-  // Providers send either Unix timestamps (in seconds or milliseconds) or relative delays.
-  if (n >= 1e12) return n - now;
-  if (n >= 1e9) return n * 1000 - now;
-  return n * unit;
-}
+export const minimumCooldown = subscriptionCoreMinimumCooldown();
 
 export function retryDelay(response: Response, now: number): number {
-  const headers = response.headers;
-  const value = headers.get("retry-after");
-  const delays = [
-    value && !Number.isFinite(Number(value)) ? Date.parse(value) - now : Number(value) * 1000,
-    Number(headers.get("retry-after-ms")),
-    resetDelay(headers.get("x-ratelimit-reset"), 1000, now),
-    resetDelay(headers.get("x-ratelimit-reset-ms"), 1, now),
-  ];
-  // The next native attempt may run after the full Retry-After delay.
-  let delay = minimumCooldown;
-  for (const hint of delays) {
-    const buffered = Math.ceil(hint) + 30_000;
-    if (Number.isSafeInteger(now + buffered)) delay = Math.max(delay, buffered);
-  }
-  return delay;
+  return subscriptionCoreRetryDelay(response, now);
 }
 
 function codexReset(now: number, error?: { resets_at?: unknown; resets_in_seconds?: unknown }, headers?: Headers) {
-  let until = now + minimumCooldown;
-  function extend(seconds: unknown, base: number) {
-    if (typeof seconds !== "number" || seconds <= 0) return;
-    const target = base + Math.ceil(seconds * 1000);
-    if (Number.isSafeInteger(target)) until = Math.max(until, target);
-  }
-  extend(error?.resets_at, 0);
-  extend(error?.resets_in_seconds, now);
-  // Capacity errors can include snapshots of plan windows that still have quota.
-  for (const window of ["primary", "secondary"]) {
-    const used = Number(headers?.get(`x-codex-${window}-used-percent`));
-    if (used === 100) extend(Number(headers?.get(`x-codex-${window}-reset-at`)), 0);
-  }
-  return until;
+  return subscriptionCoreCodexReset(now, error, headers);
 }
 
 export function createSubscriptionRouter(settings: PrioritySettings, integrations: Integrations, warn: (message: string) => void = () => {}) {
@@ -377,8 +327,8 @@ export function createSubscriptionRouter(settings: PrioritySettings, integration
     },
     async handshake(event: WebSocketEvent & { url: string; headers: Record<string, string> }) {
       if (event.model.providerID !== integrationIDs.codex || event.kind !== "primary") return;
-      const url = new URL(event.url);
-      if (url.origin !== "wss://chatgpt.com" || url.pathname !== codexPath || url.username || url.password || url.search) return;
+      if (subscriptionCoreRoute({ providerID: event.model.providerID, transport: "ws", kind: event.kind,
+        method: "GET", url: event.url }) !== "codex") return;
       const attempt = beginAttempt(event, "ws");
       if (!attempt) return;
       const selected = await select("codex", event);
