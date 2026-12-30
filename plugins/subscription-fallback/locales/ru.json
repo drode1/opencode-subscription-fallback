@@ -1,5 +1,5 @@
 {
-  "panelDescription": "Account order and failover on limits",
+  "panelDescription": "Порядок аккаунтов и переключение при лимитах",
   "unknownPlan": "Тариф неизвестен",
   "loadError": "Не удалось загрузить аккаунты. Повторить",
   "saveError": "Порядок не сохранён. Обновить",

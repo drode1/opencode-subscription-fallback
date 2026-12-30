@@ -13,7 +13,7 @@ A plugin for OpenCode 2.x that switches between your subscriptions of one provid
 
 The server-side fallback works only in OpenCode 2.x. OpenCode has a **Settings → Subscription Fallback** page that shows the connections, lets you reorder them and saves the order through the plugin's RPC. It does not intercept OpenCode's native requests.
 
-The package exports `./gui-experimental` as `plugins/subscription-fallback/plugin.toml`. Install and update the plugin from the Git package in `opencode.json`. Skip a manual copy into Desktop if the page already loaded from Git. On first start allow the plugin in **Settings → Extensions → Plugins** if OpenCode shows `Waiting for your OK`, and confirm the `server-write` capability.
+The package exports `./gui-experimental` as `plugins/subscription-fallback/plugin.toml`. It targets GUI contract 1.23, which OpenCode Desktop has since 2.6.7. Install and update the plugin from the Git package in `opencode.json`. Skip a manual copy into Desktop if the page already loaded from Git. On first start allow the plugin in **Settings → Extensions → Plugins** if OpenCode shows `Waiting for your OK`, and confirm the `server-write` capability.
 
 ## Subscription order
 

@@ -1,6 +1,6 @@
 {
   "name": "opencode-subscription-fallback",
-  "version": "1.0.7",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "exports": {
@@ -31,9 +31,11 @@
     "test:rust:clippy": "cargo clippy --locked --manifest-path rust/subscription-fallback-core/Cargo.toml --all-targets -- -D warnings",
     "version:check": "bash .deploy/validate-versions.sh",
     "version:bump": "bash .deploy/bump-version.sh",
-    "check": "npm run bundle && npm run test && npm run test:rust && npm run test:rust:fmt && npm run test:rust:clippy && npm run version:check"
+    "check": "npm run typecheck && npm run bundle && npm run test && npm run test:rust && npm run test:rust:fmt && npm run test:rust:clippy && npm run version:check",
+    "typecheck": "tsc -p plugins/tsconfig.json"
   },
   "devDependencies": {
+    "@opencode/plugin": "2.7.0",
     "typescript": "5.9.3"
   }
 }

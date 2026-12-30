@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { mkdirSync,mkdtempSync,writeFileSync,readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import test from "node:test";
+import { loadGui } from "./gui-module.mjs";
 
 test("Панель OpenCode запрашивает только server-write для POST через Server.RpcAsync", () => {
   const manifest = readFileSync(new URL("../plugins/subscription-fallback/plugin.toml", import.meta.url), "utf8");
@@ -51,10 +52,8 @@ test("Перетаскивание сохраняет порядок в opencode
     session: { hook: (name, fn, {providerID}) => { if(providerID==="third-models"){genericHooks.set(name,fn);return;} if (name === "http.request") request = fn; } },
   });
   assert.ok((await methods.providers({})).some(p=>p.title==="Third"));
-  const module = { exports: null };
-  const source = readFileSync(new URL("../plugins/subscription-fallback/init.js", import.meta.url), "utf8");
   const ui={text:text=>text,col:(_,c)=>c,row:(_,c)=>c,divider:()=>null,button:p=>p,dragItem:(p,c)=>({...p,c}),dropZone:(p,c)=>({...p,c})};
-  Function("require","module",source)(id=>id==="@opencode/ui"?ui:{defineWindow:fn=>fn},module);
+  const setup=loadGui("init",{"@opencode/ui":ui,"@opencode/plugin":{defineWindow:fn=>fn}});
   let page,command,opened,routed; const session={serverId:"fixture",directory:"/project"};
   let lang="en";const catalogs=Object.fromEntries(["en","ru"].map(l=>[l,JSON.parse(readFileSync("plugins/subscription-fallback/locales/"+l+".json","utf8"))]));
   routed=session; const services={Layout:{OpenSettings:id=>{opened=id}},Sessions:{Routed:()=>routed},System:{Now:()=>1},I18n:{T:key=>catalogs[lang][key]},
@@ -64,7 +63,7 @@ test("Перетаскивание сохраняет порядок в opencode
       return {ok:true,json:{output:await methods[method](input)}};
     }}};
   let ready;const loaded=new Promise(resolve=>{ready=resolve});
-  module.exports({GetService:name=>services[name],AddSettingsPage:spec=>(page=spec,{Refresh(){ready()}}), AddCommand(spec){command=spec}});
+  setup({GetService:name=>services[name],AddSettingsPage:spec=>(page=spec,{Refresh(){ready()}}), AddCommand(spec){command=spec}});
   const render=()=>page.render({Handler:fn=>fn},{});
   routed=null;
   assert.equal(command.slash.name,"subscription-priority");

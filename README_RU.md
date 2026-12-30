@@ -13,7 +13,7 @@
 
 Серверный fallback работает только в OpenCode 2.x. В OpenCode есть страница **Settings → Subscription Fallback**: она показывает подключения, меняет их порядок и сохраняет его через RPC плагина, но не перехватывает нативные запросы OpenCode.
 
-Пакет экспортирует `./gui-experimental` как `plugins/subscription-fallback/plugin.toml`. Ставьте и обновляйте плагин из Git-пакета в `opencode.json`. Ручная копия в Desktop не нужна, если страница уже загружена из Git. При первом запуске разрешите плагин в **Settings → Extensions → Plugins**, если OpenCode показывает `Waiting for your OK`, и подтвердите разрешение `server-write`.
+Пакет экспортирует `./gui-experimental` как `plugins/subscription-fallback/plugin.toml`. Страница рассчитана на контракт GUI 1.23, он есть в OpenCode Desktop с версии 2.6.7. Ставьте и обновляйте плагин из Git-пакета в `opencode.json`. Ручная копия в Desktop не нужна, если страница уже загружена из Git. При первом запуске разрешите плагин в **Settings → Extensions → Plugins**, если OpenCode показывает `Waiting for your OK`, и подтвердите разрешение `server-write`.
 
 ## Порядок подписок
 

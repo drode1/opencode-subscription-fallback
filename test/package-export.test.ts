@@ -5,7 +5,7 @@ import test from "node:test";
 
 const PANEL_FILES = [
   "plugins/subscription-fallback/plugin.toml",
-  "plugins/subscription-fallback/init.js",
+  "plugins/subscription-fallback/init.tsx",
   "plugins/subscription-fallback/locales/en.json",
   "plugins/subscription-fallback/locales/ru.json",
   "plugins/subscription-fallback/icons/priority-list.svg",
