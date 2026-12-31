@@ -1,17 +1,17 @@
 # AGENTS.md
 
-## Конвенции проекта
+## Project conventions
 
-- Серверный плагин OpenCode 2.x находится в `src/`; интерфейсы OpenCode TUI и окно OpenCode реализованы отдельно.
-- Сохраняй соответствие контракта `src/rpc.ts`, обработчиков `src/index.ts` и оконной панели `plugins/subscription-fallback/init.tsx`. RPC-запросы панели должны оставаться привязанными к серверу и каталогу сессии.
-- В OpenCode используй только API, доступные в версии контракта из `plugins/subscription-fallback/plugin.toml`. Оконный интерфейс оформляй через предоставляемые OpenCode-сервисы и каталог локализаций рядом с плагином.
-- Экран пиши на TSX под Psychoscript: OpenCode Desktop сам убирает типы и разбирает JSX, поэтому сборки нет, а в тег попадает исходник. Не используй `enum`, `namespace`, параметры-свойства конструктора и `#private`. Типы контракта берутся из `@opencode/plugin` в `devDependencies`: поднимая `contract`, подними и его версию. `npm run typecheck` проверяет экран в строгом режиме, тесты загружают его через `test/gui-module.mjs`.
-- Сохраняй одинаковые ключи и параметры сообщений в `locales/en.json` и `locales/ru.json`; не локализуй идентификаторы RPC, команд и моделей.
-- Проверяй изменения командой `npm run check`; сборка выполняется один раз агрегатором перед тестами и проверкой версии.
-- Сборка называется `bundle`. Не добавляй в `package.json` скрипты `build`, `prepare`, `prepack`, `install`, `preinstall`, `postinstall`: при установке из Git npm тогда запускает вложенный `npm install`, а OpenCode его не выполняет и не загружает плагин.
+- The OpenCode 2.x server plugin is in `src/`; the OpenCode TUI interfaces and the OpenCode window are implemented separately.
+- Keep the contract in `src/rpc.ts`, the handlers in `src/index.ts`, and the window panel `plugins/subscription-fallback/init.tsx` consistent. The panel's RPC requests must stay bound to the server and the session directory.
+- In OpenCode, use only the APIs available in the contract version from `plugins/subscription-fallback/plugin.toml`. Build the window interface with the services that OpenCode provides and the localization directory next to the plugin.
+- Write the screen in TSX for Psychoscript: OpenCode Desktop strips the types and parses JSX itself, so there is no build, and the tag holds the source. Do not use `enum`, `namespace`, constructor parameter properties, or `#private`. The contract types come from `@opencode/plugin` in `devDependencies`: when you raise `contract`, raise its version too. `npm run typecheck` checks the screen in strict mode, and the tests load it through `test/gui-module.mjs`.
+- Keep the same message keys and parameters in `locales/en.json` and `locales/ru.json`; do not localize RPC, command, and model identifiers.
+- Check changes with `npm run check`; the aggregator builds once, before the tests and the version check.
+- The build script is named `bundle`. Do not add `build`, `prepare`, `prepack`, `install`, `preinstall` or `postinstall` to the `package.json` scripts: on an install from Git, npm then runs a nested `npm install`, and OpenCode does not run it and does not load the plugin.
 
-## Политика выпуска версий
+## Release version policy
 
-- Следуй Semantic Versioning. Исправления ошибок и обратно совместимые правки требуют PATCH; обратно совместимые возможности и добавления требуют MINOR; ломающие изменения, несовместимые миграции, полная переработка и крупные функции по решению оператора требуют MAJOR.
-- Перед каждым выпуском определи и зафиксируй причину выбранного повышения версии, обнови авторитетные манифесты версии, lock-файлы и метаданные релиза и убедись, что версия тега, пакета и релиза совпадает. Укажи выбранное повышение и его причину в примечаниях к релизу.
-- Изменения только в документации и внутренних тестах не меняют версию, если иное не задано политикой репозитория.
+- Follow Semantic Versioning. Bug fixes and backward-compatible corrections require PATCH; backward-compatible features and additions require MINOR; breaking changes, incompatible migrations, a full redesign, and operator-designated large features require MAJOR.
+- Before every release, determine and record the reason for the selected version bump, update the authoritative version manifests, the lockfiles, and the release metadata, and make sure that the tag, package, and release versions match. State the selected bump and its reason in the release notes.
+- Documentation-only changes and internal test-only changes do not change the version unless repository policy says otherwise.
