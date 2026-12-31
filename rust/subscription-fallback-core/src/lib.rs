@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-pub const MINIMUM_COOLDOWN_MS: i64 = 30 * 60 * 1_000;
+const MINIMUM_COOLDOWN_MS: i64 = 30 * 60 * 1_000;
 const RETRY_BUFFER_MS: f64 = 30_000.0;
 /// The largest time JavaScript keeps exactly. A later one is a broken hint, not a date.
 const MAXIMUM_TIME_MS: f64 = 9_007_199_254_740_991.0;

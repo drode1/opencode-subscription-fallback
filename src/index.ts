@@ -5,6 +5,7 @@ import type { SubscriptionProvider } from "./settings.js";
 import { readConfigOrder, saveConfigOrder } from "./config.js";
 import { nativePriority } from "./native-priority.js";
 import { PriorityRpc } from "./rpc.js";
+import { releaseSubscriptionSidecar, subscriptionCoreRetryDelay } from "./sidecar.js";
 
 interface Context {
   options: { accountOrder?: Partial<Record<SubscriptionProvider,string[]>>; legacyCodexAccountOrder?: unknown; enabledProviders?: readonly SubscriptionProvider[] };
@@ -41,7 +42,7 @@ interface HttpHooks {
   "http.response": (event: RequestEvent & { response: Response }) => void | Promise<void>;
   "experimental.ws.handshake": (event: WebSocketEvent & { url: string; headers: Record<string, string> }) => Promise<void>;
   "experimental.ws.send": (event: WebSocketEvent & { frame: string }) => void;
-  "experimental.ws.receive": (event: WebSocketEvent & { frame: string }) => void;
+  "experimental.ws.receive": (event: WebSocketEvent & { frame: string }) => void | Promise<void>;
   "retry": (event: RetryEvent) => Promise<void>;
 }
 
@@ -53,6 +54,8 @@ export { editSubscriptionPriority } from "./settings-ui.js";
 export default {
   id: "subscription-fallback",
   async setup(ctx: Context) {
+    // Without the Rust core no limit is counted, so the plugin says so instead of loading without effect.
+    await subscriptionCoreRetryDelay(new Response(), Date.now());
     const warned = new Set<string>();
     function warn(message: string, error?: unknown) {
       const text = error === undefined ? message : `${message} (${error instanceof SyntaxError ? "invalid configuration" : "unavailable"})`;
@@ -170,7 +173,7 @@ export default {
         const inventory = await ctx.provider.list();
         const ids = inventory.data.filter(item => (item.integrationID ?? item.id) === integrationID && item.id !== "opencode-go").map(item=>item.id);
         if (!ids.length) ids.push(integrationID);
-        const hooks = nativePriority(provider, settings, ctx.integration, id=>ctx.credential.activate({credentialID:id}));
+        const hooks = nativePriority(provider, settings, ctx.integration, id=>ctx.credential.activate({credentialID:id}), warn);
         cleanup.add(hooks.forget);
         for (const providerID of ids) {
           await ctx.session.hook("experimental.model.resolve",hooks.prepare,{providerID});
@@ -252,6 +255,7 @@ export default {
     return () => {
       controller.abort();
       for (const rotate of registered) rotators.delete(rotate);
+      releaseSubscriptionSidecar();
     };
   },
 };

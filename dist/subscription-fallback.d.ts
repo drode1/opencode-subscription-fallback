@@ -77,8 +77,6 @@ export declare function accountDirectory(integrations: Integrations, provider: S
 }>;
 export declare function openCodePlan(credential: Credential | undefined, signal: AbortSignal): Promise<"OpenCode Go" | undefined>;
 export declare function codexPlan(credential: Credential | undefined): string | undefined;
-export declare const minimumCooldown: number;
-export declare function retryDelay(response: Response, now: number): number;
 export declare function createSubscriptionRouter(settings: PrioritySettings, integrations: Integrations, warn?: (message: string) => void): {
     ready(provider: SubscriptionProvider, order: readonly string[], byID?: ReadonlyMap<string, Connection>): Promise<boolean>;
     request(event: RequestEvent): Promise<void>;
@@ -94,7 +92,7 @@ export declare function createSubscriptionRouter(settings: PrioritySettings, int
     }): void;
     receive(event: WebSocketEvent & {
         frame: string;
-    }): void;
+    }): Promise<void> | void;
     retry(event: RetryEvent): Promise<void>;
     removeSocket(sessionID: string): void;
     forget(sessionID: string): void;

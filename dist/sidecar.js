@@ -1,111 +1,127 @@
-import { execFileSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { accessSync, constants } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 const PROTOCOL = "v1";
-const MAX_OUTPUT_BYTES = 64 * 1024;
-let selectedSidecar;
-function packageRoot() { return dirname(dirname(fileURLToPath(import.meta.url))); }
+// The core only computes. No answer in this time means it is stuck.
+const RESPONSE_LIMIT_MS = 5_000;
 function executableName() {
     return process.platform === "win32" ? "subscription-fallback-sidecar.exe" : "subscription-fallback-sidecar";
 }
-function localSidecarPath() {
-    const root = packageRoot();
-    const executable = executableName();
-    for (const profile of ["release", "debug"]) {
-        const candidate = join(root, "dist", "sidecar", `${process.platform}-${process.arch}`, executable);
-        const local = join(root, "rust", "subscription-fallback-core", "target", profile, executable);
-        for (const path of [candidate, local]) {
-            try {
-                accessSync(path, constants.X_OK);
-                return path;
-            }
-            catch { /* try the next path */ }
-        }
-    }
-}
 export function resolveSubscriptionSidecarPath() {
-    if (selectedSidecar)
-        return selectedSidecar;
     const configured = process.env.OPENCODE_SUBSCRIPTION_FALLBACK_SIDECAR?.trim();
     if (configured)
-        return (selectedSidecar = configured);
-    const path = localSidecarPath();
-    if (!path)
-        throw new Error("Subscription Fallback Rust sidecar is unavailable; install a package containing the platform binary");
-    return (selectedSidecar = path);
+        return configured;
+    const root = dirname(dirname(fileURLToPath(import.meta.url)));
+    const target = join(root, "rust", "subscription-fallback-core", "target");
+    for (const directory of [
+        join(root, "dist", "sidecar", `${process.platform}-${process.arch}`), join(target, "release"), join(target, "debug"),
+    ]) {
+        const path = join(directory, executableName());
+        try {
+            accessSync(path, constants.X_OK);
+            return path;
+        }
+        catch { /* try the next path */ }
+    }
+    throw new Error("Subscription Fallback Rust sidecar is unavailable; install a package containing the platform binary");
 }
-function call(command, fields = []) {
-    const request = [PROTOCOL, command, ...fields].join("\t") + "\n";
-    let output;
-    try {
-        output = execFileSync(resolveSubscriptionSidecarPath(), [], {
-            input: request, encoding: "utf8", maxBuffer: MAX_OUTPUT_BYTES, timeout: 2_000,
-            windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
+/** One process answers all requests in their order. */
+class Sidecar {
+    child = spawn(resolveSubscriptionSidecarPath(), [], {
+        stdio: ["pipe", "pipe", "ignore"], windowsHide: true,
+    });
+    pending = [];
+    timer;
+    text = "";
+    stopped = false;
+    constructor() {
+        this.child.on("error", () => this.stop("failed to start"));
+        this.child.on("close", () => this.stop("stopped"));
+        this.child.stdin.on("error", () => this.stop("stopped reading"));
+        this.child.stdout.setEncoding("utf8").on("data", (chunk) => {
+            const lines = (this.text + chunk).split("\n");
+            this.text = lines.pop();
+            for (const line of lines)
+                this.pending.shift()?.resolve(line);
+            this.watch();
+        });
+        // An idle process must not keep OpenCode running; while one is asked, the timer does.
+        this.child.unref();
+        for (const stream of [this.child.stdin, this.child.stdout])
+            stream.unref?.();
+    }
+    request(line) {
+        return new Promise((resolve, reject) => {
+            this.pending.push({ resolve, reject });
+            if (this.pending.length === 1)
+                this.watch();
+            this.child.stdin.write(line + "\n");
         });
     }
-    catch (error) {
-        throw new Error("Subscription Fallback Rust sidecar failed to execute", { cause: error });
+    watch() {
+        clearTimeout(this.timer);
+        if (this.pending.length)
+            this.timer = setTimeout(() => this.stop("did not answer in time"), RESPONSE_LIMIT_MS);
     }
-    const lines = output.trim().split(/\r?\n/).filter(Boolean);
-    if (lines.length !== 1)
-        throw new Error("Subscription Fallback Rust sidecar returned an invalid response");
-    const response = lines[0].split("\t");
-    if (response[0] !== PROTOCOL)
-        throw new Error("Subscription Fallback Rust sidecar returned an unsupported protocol");
-    if (response[1] === "error")
-        throw new Error(response[3] ?? "Subscription Fallback Rust sidecar rejected the request");
-    if ((response[1] !== "ok" && response[1] !== "none") || response[2] !== command) {
-        throw new Error("Subscription Fallback Rust sidecar returned an invalid response status");
+    /** Lets the process answer what it already has. */
+    finish() {
+        this.child.stdin.end();
     }
-    return response;
+    stop(reason) {
+        if (this.stopped)
+            return;
+        this.stopped = true;
+        clearTimeout(this.timer);
+        this.child.kill("SIGKILL");
+        for (const { reject } of this.pending.splice(0))
+            reject(new Error(`Subscription Fallback Rust sidecar ${reason}`));
+    }
 }
-export function subscriptionCoreMinimumCooldown() {
-    const response = call("ping");
-    if (response.length !== 4)
-        throw new Error("Subscription Fallback Rust sidecar returned an invalid ping");
-    const value = Number(response[3]);
-    if (!Number.isSafeInteger(value) || value <= 0)
-        throw new Error("Subscription Fallback Rust sidecar returned an invalid cooldown");
+let sidecar;
+/** Stops the process of a plugin that is being unloaded. Another folder that still works starts its own. */
+export function releaseSubscriptionSidecar() {
+    sidecar?.finish();
+    sidecar = undefined;
+}
+async function call(command, fields) {
+    if (!sidecar || sidecar.stopped)
+        sidecar = new Sidecar();
+    const response = (await sidecar.request([PROTOCOL, command, ...fields].join("\t"))).split("\t");
+    if (response[0] === PROTOCOL && response[1] === "none" && response[2] === command)
+        return;
+    if (response[0] !== PROTOCOL || response[1] !== "ok" || response[2] !== command || response.length !== 4) {
+        throw new Error(`Subscription Fallback Rust sidecar rejected ${command}: ${response.slice(2).join(" ")}`);
+    }
+    return response[3];
+}
+async function milliseconds(command, fields) {
+    const value = Number(await call(command, fields));
+    if (!Number.isSafeInteger(value))
+        throw new Error(`Subscription Fallback Rust sidecar returned an invalid ${command}`);
     return value;
 }
 export function subscriptionCoreRoute(input) {
     const url = new URL(input.url);
-    const response = call("route", [
+    return call("route", [
         input.providerID, input.transport, input.kind, input.method, url.origin, url.pathname,
         url.search ? "1" : "0", url.username || url.password ? "1" : "0",
     ]);
-    if (response[1] === "none")
-        return;
-    if (response.length !== 4)
-        throw new Error("Subscription Fallback Rust sidecar returned an invalid route");
-    return response[3];
 }
 function field(value) { return value === null || value === undefined || value === "" ? "-" : String(value); }
-export function subscriptionCoreRetryDelay(response, now) {
-    const retryAfter = response.headers.get("retry-after");
-    const numericRetryAfter = retryAfter && Number.isFinite(Number(retryAfter)) ? retryAfter : null;
-    const dateRetryAfter = retryAfter && !numericRetryAfter ? Date.parse(retryAfter) : NaN;
-    const result = call("retry-delay", [
-        String(now), field(numericRetryAfter), field(response.headers.get("retry-after-ms")),
-        field(Number.isFinite(dateRetryAfter) ? dateRetryAfter : null),
-        field(response.headers.get("x-ratelimit-reset")), field(response.headers.get("x-ratelimit-reset-ms")),
+export function subscriptionCoreRetryDelay({ headers }, now) {
+    const retryAfter = headers.get("retry-after");
+    const seconds = Number.isFinite(Number(retryAfter)) ? retryAfter : null;
+    const date = retryAfter && seconds === null ? Date.parse(retryAfter) : NaN;
+    return milliseconds("retry-delay", [
+        String(now), field(seconds), field(headers.get("retry-after-ms")), field(Number.isFinite(date) ? date : null),
+        field(headers.get("x-ratelimit-reset")), field(headers.get("x-ratelimit-reset-ms")),
     ]);
-    const value = Number(result[3]);
-    if (!Number.isSafeInteger(value) || value < 0)
-        throw new Error("Subscription Fallback Rust sidecar returned an invalid retry delay");
-    return value;
 }
 export function subscriptionCoreCodexReset(now, error, headers) {
-    const result = call("codex-reset", [
-        String(now), field(typeof error?.resets_at === "number" ? error.resets_at : null),
-        field(typeof error?.resets_in_seconds === "number" ? error.resets_in_seconds : null),
-        field(headers?.get("x-codex-primary-used-percent")), field(headers?.get("x-codex-primary-reset-at")),
-        field(headers?.get("x-codex-secondary-used-percent")), field(headers?.get("x-codex-secondary-reset-at")),
+    const seconds = (value) => typeof value === "number" ? value : null;
+    return milliseconds("codex-reset", [
+        String(now), field(seconds(error?.resets_at)), field(seconds(error?.resets_in_seconds)),
+        ...["primary", "secondary"].flatMap((window) => [field(headers?.get(`x-codex-${window}-used-percent`)), field(headers?.get(`x-codex-${window}-reset-at`))]),
     ]);
-    const value = Number(result[3]);
-    if (!Number.isSafeInteger(value) || value < now)
-        throw new Error("Subscription Fallback Rust sidecar returned an invalid reset time");
-    return value;
 }
-export function subscriptionCoreCall(command, fields = []) { return call(command, fields); }

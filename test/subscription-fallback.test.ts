@@ -6,7 +6,8 @@ import { registerHooks } from "node:module";
 import test from "node:test";
 import { createPrioritySettings, migrateLegacyOrder } from "../dist/settings.js";
 import { nativePriority } from "../dist/native-priority.js";
-import { accountDirectory, openCodePlan, retryDelay, createSubscriptionRouter } from "../dist/subscription-fallback.js";
+import { subscriptionCoreRetryDelay as retryDelay } from "../dist/sidecar.js";
+import { accountDirectory, openCodePlan, createSubscriptionRouter } from "../dist/subscription-fallback.js";
 
 const alpha = "0";
 const beta = "1";
@@ -150,7 +151,7 @@ test("Go меняет аккаунт до смены модели только �
   assert.deepEqual(exhausted.decision, { retry: false });
 });
 
-test("HTTP учитывает наибольшую задержку провайдера и пропускает некорректные значения", () => {
+test("HTTP учитывает наибольшую задержку провайдера и пропускает некорректные значения", async () => {
   const now = 1800000000000;
   for (const headers of [
     { "retry-after": "3600.5", "retry-after-ms": "4000000" },
@@ -160,10 +161,10 @@ test("HTTP учитывает наибольшую задержку провай
     { "x-ratelimit-reset": "1800004000" },
     { "x-ratelimit-reset-ms": "1800004000000", "retry-after": "1" },
   ]) {
-    assert.equal(retryDelay(new Response(null, { headers }), now), 4030000);
+    assert.equal(await retryDelay(new Response(null, { headers }), now), 4030000);
   }
   const headers = { "retry-after": "bad", "retry-after-ms": "1e100", "x-ratelimit-reset": "1799999999" };
-  assert.equal(retryDelay(new Response(null, { headers }), now), 1800000);
+  assert.equal(await retryDelay(new Response(null, { headers }), now), 1800000);
 });
 
 test("Codex HTTP и WS ждут до сброса исчерпанной квоты, не затрагивая Spark", async t => {
@@ -179,7 +180,7 @@ test("Codex HTTP и WS ждут до сброса исчерпанной кво�
       const route = { ...request(), sessionID: "ws", agent: "build" };
       await router.handshake({ ...route, url: "wss://chatgpt.com/backend-api/codex/responses", headers: {} });
       router.send({ ...route, frame: JSON.stringify({ type: "response.create", model: route.model.id }) });
-      router.receive({ ...route, frame: JSON.stringify({ type: "error", error }) });
+      await router.receive({ ...route, frame: JSON.stringify({ type: "error", error }) });
     } else {
       const first = request();
       await router.request(first);
@@ -296,7 +297,7 @@ test("Две метки одного Codex OAuth-аккаунта не счит�
   const first = codex();
   await router.request(first);
   assert.equal(first.request.headers.get("authorization"), "Bearer codex-0");
-  router.response({ ...first, response: new Response(null, { status: 429 }) });
+  await router.response({ ...first, response: new Response(null, { status: 429 }) });
   const next = codex();
   await router.request(next);
   assert.equal(next.request.headers.get("authorization"), "Bearer native");
@@ -310,16 +311,16 @@ test("Параллельный и запоздалый 429 охлаждает т
   assert.equal(first.request.headers.get("authorization"), "Bearer go-0");
   assert.equal(late.request.headers.get("authorization"), "Bearer go-0");
   const unaffiliated = event();
-  router.response({ ...unaffiliated, response: new Response(null, { status: 429 }) });
+  await router.response({ ...unaffiliated, response: new Response(null, { status: 429 }) });
   const unaffected = event();
   await router.request(unaffected);
   assert.equal(unaffected.request.headers.get("authorization"), "Bearer go-0");
 
-  router.response({ ...first, response: new Response(null, { status: 429 }) });
+  await router.response({ ...first, response: new Response(null, { status: 429 }) });
   const next = event();
   await router.request(next);
   assert.equal(next.request.headers.get("authorization"), "Bearer go-1");
-  router.response({ ...late, response: new Response(null, { status: 429 }) });
+  await router.response({ ...late, response: new Response(null, { status: 429 }) });
   const another = event();
   await router.request(another);
   assert.equal(another.request.headers.get("authorization"), "Bearer go-1");
@@ -348,7 +349,7 @@ test("Штатный повтор после Retry-After использует р
   const router = await fixture();
   const first = event();
   await router.request(first);
-  router.response({
+  await router.response({
     ...first,
     response: new Response(null, { status: 429, headers: { "retry-after": "2" } }),
   });
@@ -362,12 +363,12 @@ test("Codex меняет OAuth и account id вместе, лимит Go его 
   const router = await fixture();
   const go = event();
   await router.request(go);
-  router.response({ ...go, response: new Response(null, { status: 429 }) });
+  await router.response({ ...go, response: new Response(null, { status: 429 }) });
   const codex = event("https://chatgpt.com/backend-api/codex/responses", "openai");
   await router.request(codex);
   assert.equal(codex.request.headers.get("authorization"), "Bearer codex-0");
   assert.equal(codex.request.headers.get("chatgpt-account-id"), "account-0");
-  router.response({ ...codex, response: new Response(null, { status: 429 }) });
+  await router.response({ ...codex, response: new Response(null, { status: 429 }) });
   const retry = event("https://chatgpt.com/backend-api/codex/responses", "openai");
   await router.request(retry);
   assert.equal(retry.request.headers.get("authorization"), "Bearer codex-1");
@@ -411,7 +412,7 @@ test("Codex повторяет отказ в модели на резерве п
       };
       const reject = async ({ item }) => {
         if (transport === "http") await router.response({ ...item, response: Response.json({ error }, { status: 400 }) });
-        else router.receive({ ...item, frame: JSON.stringify({ type: "error", error }) });
+        else await router.receive({ ...item, frame: JSON.stringify({ type: "error", error }) });
       };
       const retry = async (message) => {
         const call = { ...metadata, model, error: { type: "provider.error", status: 400, message }, decision: { retry: false } };
@@ -454,7 +455,7 @@ test("Codex WebSocket повторяет отказавший primary с рез�
   await router.handshake(initial);
   assert.equal(initial.headers["x-client-request-id"], "native-id");
   router.send({ ...context, frame: JSON.stringify({ type: "response.create", model: model.id }) });
-  router.receive({ ...context, frame: JSON.stringify({ type: "response.completed" }) });
+  await router.receive({ ...context, frame: JSON.stringify({ type: "response.completed" }) });
   router.forget(context.sessionID);
   const again = handshake();
   again.headers["x-client-request-id"] = "different-native-id";
@@ -462,7 +463,7 @@ test("Codex WebSocket повторяет отказавший primary с рез�
   assert.equal(again.headers["x-client-request-id"], "native-id");
   assert.equal(initial.headers.authorization, "Bearer codex-0");
   router.send({ ...context, frame: JSON.stringify({ type: "response.create", model: model.id }) });
-  router.receive({ ...context, kind: "title", frame: JSON.stringify({ type: "error", status: 429 }) });
+  await router.receive({ ...context, kind: "title", frame: JSON.stringify({ type: "error", status: 429 }) });
   const unrelated = {
     ...context, sessionID: "another", attempt: 1,
     error: { type: "provider.rate-limit", status: 429 },
@@ -470,7 +471,7 @@ test("Codex WebSocket повторяет отказавший primary с рез�
   };
   await router.retry(unrelated);
   assert.deepEqual(unrelated.decision, { retry: false });
-  router.receive({ ...context, frame: JSON.stringify({ type: "error", status: 429, error: { code: "usage_limit_reached" } }) });
+  await router.receive({ ...context, frame: JSON.stringify({ type: "error", status: 429, error: { code: "usage_limit_reached" } }) });
   const retry = { ...unrelated, sessionID: context.sessionID };
   await router.retry(retry);
   assert.deepEqual(retry.decision, { retry: true, delay: 0 });
@@ -521,16 +522,16 @@ test("Codex WebSocket повторяет подтверждённый лимит
       const receive = (frame) => router.receive({ ...route, frame: JSON.stringify(frame) });
       await router.handshake(handshake());
       router.send({ ...route, frame: JSON.stringify({ type: "response.create", model: route.model.id }) });
-      receive({ type: "response.created", response: { id: "current", output: [] } });
+      await receive({ type: "response.created", response: { id: "current", output: [] } });
       for (const frame of frames) {
-        receive(frame);
+        await receive(frame);
         if (frame.type === "response.failed") {
           const stale = retry();
           await router.retry(stale);
           assert.deepEqual(stale.decision, { retry: false });
         }
       }
-      receive({ type: "response.failed", response: { id: "current", error: { code: "usage_limit_reached" }, output } });
+      await receive({ type: "response.failed", response: { id: "current", error: { code: "usage_limit_reached" }, output } });
       const next = retry();
       await router.retry(next);
       assert.deepEqual(next.decision, shouldRetry ? { retry: true, delay: 0 } : { retry: false });
@@ -557,7 +558,7 @@ test("Пересекающиеся попытки одной сессии не �
   const overlapping = handshake();
   await router.handshake(overlapping);
   assert.equal(overlapping.headers.authorization, "Bearer native");
-  router.receive({ ...context, frame: JSON.stringify({ type: "error", status: 429 }) });
+  await router.receive({ ...context, frame: JSON.stringify({ type: "error", status: 429 }) });
   const retry = { ...context, error: { type: "provider.rate-limit", status: 429 }, decision: { retry: false } };
   await router.retry(retry);
   assert.deepEqual(retry.decision, { retry: false });
@@ -605,7 +606,7 @@ test("Обычный Codex WebSocket 429 не возвращает аккаун�
   }
   assert.equal(await pick("start"),"account-0");
   router.send({...event,frame:JSON.stringify({type:"response.create",model:"fixture"})});
-  router.receive({...event,frame:JSON.stringify({type:"error",status:429,error:{code:"rate_limit_exceeded"}})});
+  await router.receive({...event,frame:JSON.stringify({type:"error",status:429,error:{code:"rate_limit_exceeded"}})});
   now+=30*60_000-1;
   assert.equal(await pick("before"),"account-1");
   now++;
@@ -726,7 +727,7 @@ test("Codex WebSocket не меняет request id и сокет, пока ак�
   const id = first.headers["x-client-request-id"];
   assert.ok(id && id !== "native-id");
   send(first);
-  done(first);
+  await done(first);
   const second = handshake("same");
   await router.handshake(second);
   assert.equal(second.headers["x-client-request-id"], id);

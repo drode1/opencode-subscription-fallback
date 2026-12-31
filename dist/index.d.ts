@@ -83,7 +83,7 @@ interface HttpHooks {
     }) => void;
     "experimental.ws.receive": (event: WebSocketEvent & {
         frame: string;
-    }) => void;
+    }) => void | Promise<void>;
     "retry": (event: RetryEvent) => Promise<void>;
 }
 export { createPrioritySettings } from "./settings.js";

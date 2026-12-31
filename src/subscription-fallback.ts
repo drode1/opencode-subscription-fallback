@@ -1,6 +1,6 @@
 import { migrateLegacyOrder } from "./settings.js";
 import type { PrioritySettings, SubscriptionProvider } from "./settings.js";
-import { subscriptionCoreCodexReset, subscriptionCoreMinimumCooldown, subscriptionCoreRetryDelay, subscriptionCoreRoute } from "./sidecar.js";
+import { subscriptionCoreCodexReset, subscriptionCoreRetryDelay, subscriptionCoreRoute } from "./sidecar.js";
 
 const integrationIDs = { codex: "openai", go: "opencode-go" } as const;
 export interface Connection {
@@ -52,6 +52,7 @@ export interface RetryEvent {
 }
 
 interface Selection {
+  provider: SubscriptionProvider;
   bucket: string;
   authorization: string;
   account?: string;
@@ -65,6 +66,8 @@ interface Attempt {
   stage: "handshake" | "sent" | "created" | "started" | "limited" | "unsupported" | "ambiguous";
   responseID?: string;
   bucket?: string;
+  /** Settles once the limited account is on its cooldown. */
+  cooled?: Promise<void>;
   expires: number;
 }
 
@@ -74,12 +77,6 @@ const retryErrors = new Set(["provider.rate-limit", "provider.quota", "provider.
 function accountModelError(message: unknown, model: Model) {
   return typeof message === "string"
     && message.trim().replace(/\.$/, "") === `The '${model.id}' model is not supported when using Codex with a ChatGPT account`;
-}
-
-function providerFor(event: RequestEvent): SubscriptionProvider | undefined {
-  const provider = subscriptionCoreRoute({ providerID: event.model.providerID, transport: "http", kind: event.kind,
-    method: event.request.method, url: event.request.url });
-  if (provider === "go" || provider === "codex") return provider;
 }
 
 export async function accountDirectory(integrations: Integrations, provider: SubscriptionProvider) {
@@ -146,16 +143,6 @@ export function codexPlan(credential: Credential | undefined) {
   return typeof name === "string" && /^[a-z][a-z0-9 -]{0,31}$/i.test(name) ? name : undefined;
 }
 
-export const minimumCooldown = subscriptionCoreMinimumCooldown();
-
-export function retryDelay(response: Response, now: number): number {
-  return subscriptionCoreRetryDelay(response, now);
-}
-
-function codexReset(now: number, error?: { resets_at?: unknown; resets_in_seconds?: unknown }, headers?: Headers) {
-  return subscriptionCoreCodexReset(now, error, headers);
-}
-
 export function createSubscriptionRouter(settings: PrioritySettings, integrations: Integrations, warn: (message: string) => void = () => {}) {
   const cooldowns = new Map<string, number>();
   // Last account and request id each session's socket was opened with.
@@ -184,6 +171,15 @@ export function createSubscriptionRouter(settings: PrioritySettings, integration
     return { authorization: `Bearer ${token}`, account };
   }
 
+  /** Without an answer the request keeps OpenCode's own account and its own retry. */
+  async function core<T>(answer: Promise<T>): Promise<T | undefined> {
+    try {
+      return await answer;
+    } catch (error) {
+      warn(error instanceof Error ? error.message : String(error));
+    }
+  }
+
   function modelKey(bucket: string, model: Model) {
     return JSON.stringify([bucket, model.id]);
   }
@@ -205,7 +201,7 @@ export function createSubscriptionRouter(settings: PrioritySettings, integration
       if (!credential) continue;
       const bucket = `${provider}:${pool}:${credential.account ?? connection.id}`;
       if (!cooldowns.has(bucket) && !rejectedModels.get(sessionID)?.has(modelKey(bucket, model))) {
-        return { bucket, ...credential };
+        return { provider, bucket, ...credential };
       }
     }
   }
@@ -280,8 +276,10 @@ export function createSubscriptionRouter(settings: PrioritySettings, integration
       return distinct.size >= 2;
     },
     async request(event: RequestEvent) {
-      const provider = providerFor(event);
-      if (!provider || !event.request.headers.get("authorization")?.startsWith("Bearer ")) return;
+      if (!event.request.headers.get("authorization")?.startsWith("Bearer ")) return;
+      const provider = await core(subscriptionCoreRoute({ providerID: event.model.providerID, transport: "http", kind: event.kind,
+        method: event.request.method, url: event.request.url }));
+      if (provider !== "go" && provider !== "codex") return;
       const attempt = event.sessionID ? beginAttempt(event, "http") : undefined;
       const selected = await select(provider, event);
       if (!selected) {
@@ -295,23 +293,29 @@ export function createSubscriptionRouter(settings: PrioritySettings, integration
     async response(event: RequestEvent & { response: Response }) {
       const selection = selections.get(event.request);
       selections.delete(event.request);
-      const provider = providerFor(event);
-      if (!selection || !provider
+      if (!selection
           || event.request.headers.get("authorization") !== selection.authorization
           || (selection.account && event.request.headers.get("chatgpt-account-id") !== selection.account)) return;
       const attempt = selection.attempt;
       if (event.response.status === 429) {
         const now = Date.now();
-        cool(selection.bucket, now + retryDelay(event.response, now));
-        if (provider === "codex") {
+        const delay = await core(subscriptionCoreRetryDelay(event.response, now));
+        if (delay !== undefined) cool(selection.bucket, now + delay);
+        if (selection.provider === "codex") {
           const body = await event.response.clone().json().catch(() => null);
-          cool(selection.bucket, codexReset(now, body?.error ?? body, event.response.headers));
+          const until = await core(subscriptionCoreCodexReset(now, body?.error ?? body, event.response.headers));
+          if (until !== undefined) cool(selection.bucket, until);
+        }
+        // An account without a cooldown would be chosen again at once.
+        if (!cooldowns.has(selection.bucket)) {
+          if (attempt && attempts.get(event.sessionID) === attempt) attempts.delete(event.sessionID);
+          return;
         }
         if (attempt && matchingAttempt(event) === attempt && attempt.stage === "sent") attempt.stage = "limited";
         return;
       }
       if (!attempt || matchingAttempt(event) !== attempt || attempt.stage !== "sent") return;
-      if (provider !== "codex" || event.response.status < 400 || event.response.status >= 500) {
+      if (selection.provider !== "codex" || event.response.status < 400 || event.response.status >= 500) {
         attempts.delete(event.sessionID);
         return;
       }
@@ -327,8 +331,8 @@ export function createSubscriptionRouter(settings: PrioritySettings, integration
     },
     async handshake(event: WebSocketEvent & { url: string; headers: Record<string, string> }) {
       if (event.model.providerID !== integrationIDs.codex || event.kind !== "primary") return;
-      if (subscriptionCoreRoute({ providerID: event.model.providerID, transport: "ws", kind: event.kind,
-        method: "GET", url: event.url }) !== "codex") return;
+      if (await core(subscriptionCoreRoute({ providerID: event.model.providerID, transport: "ws", kind: event.kind,
+        method: "GET", url: event.url })) !== "codex") return;
       const attempt = beginAttempt(event, "ws");
       if (!attempt) return;
       const selected = await select("codex", event);
@@ -370,7 +374,7 @@ export function createSubscriptionRouter(settings: PrioritySettings, integration
       if (frame.type !== "response.create" || frame.generate === false) return;
       attempt.stage = attempt.stage === "handshake" && frame.model === event.model.id ? "sent" : "ambiguous";
     },
-    receive(event: WebSocketEvent & { frame: string }) {
+    receive(event: WebSocketEvent & { frame: string }): Promise<void> | void {
       if (event.kind !== "primary") return;
       const attempt = matchingAttempt(event);
       if (attempt?.transport !== "ws" || !attempt.bucket || !["sent", "created", "started"].includes(attempt.stage)) return;
@@ -386,8 +390,13 @@ export function createSubscriptionRouter(settings: PrioritySettings, integration
           && frame.type === "response.failed" && responseID === attempt.responseID);
         if (beforeOutput && !hasOutput
             && (frame.status === 429 || frame.status_code === 429 || limits.has(error?.code) || limits.has(error?.type))) {
-          cool(attempt.bucket, codexReset(Date.now(), error));
+          const { bucket } = attempt;
           attempt.stage = "limited";
+          attempt.cooled = core(subscriptionCoreCodexReset(Date.now(), error)).then((until) => {
+            if (until !== undefined) cool(bucket, until);
+            else if (attempts.get(event.sessionID) === attempt) attempts.delete(event.sessionID);
+          });
+          return attempt.cooled;
         } else if (beforeOutput && !hasOutput && error?.code === "model_not_found"
             && accountModelError(error.message, event.model)) {
           rejectModel(event.sessionID, attempt, attempt.bucket);
@@ -414,6 +423,7 @@ export function createSubscriptionRouter(settings: PrioritySettings, integration
       } else if (stage !== "unsupported" || !accountModelError(event.error.message, event.model)) {
         return;
       }
+      await attempt?.cooled;
       const provider = event.model.providerID === integrationIDs.go ? "go" : "codex";
       const alternative = await select(provider, event);
       if (attempts.get(event.sessionID) !== attempt || attempt?.stage !== stage) return;

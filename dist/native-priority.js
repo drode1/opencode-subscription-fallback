@@ -1,7 +1,8 @@
 import { migrateLegacyOrder } from "./settings.js";
-import { accountDirectory, minimumCooldown, retryDelay } from "./subscription-fallback.js";
+import { subscriptionCoreRetryDelay } from "./sidecar.js";
+import { accountDirectory } from "./subscription-fallback.js";
 // Use the provider's own authentication implementation, including OAuth refresh and signed requests.
-export function nativePriority(provider, settings, integrations, activate) {
+export function nativePriority(provider, settings, integrations, activate, warn = () => { }) {
     const integrationID = provider.slice(9);
     const until = new Map();
     const requests = new WeakMap();
@@ -27,6 +28,19 @@ export function nativePriority(provider, settings, integrations, activate) {
         const selected = pending.then(select);
         pending = selected.then(() => { }, () => { });
         return selected;
+    }
+    /** False when the account got no cooldown: then it must not be passed over, and OpenCode's own retry stays. */
+    async function cool(id, response) {
+        const now = Date.now();
+        try {
+            const delay = await subscriptionCoreRetryDelay(response, now);
+            until.set(id, Math.max(until.get(id) ?? 0, now + delay));
+            return true;
+        }
+        catch (error) {
+            warn(error instanceof Error ? error.message : String(error));
+            return false;
+        }
     }
     return {
         forget(sessionID) { attempts.delete(sessionID); },
@@ -56,9 +70,7 @@ export function nativePriority(provider, settings, integrations, activate) {
             const id = sent.id;
             const attempt = attempts.get(event.sessionID);
             if (event.response.status === 429) {
-                const now = Date.now();
-                until.set(id, Math.max(until.get(id) ?? 0, now + retryDelay(event.response, now)));
-                if (attempt === sent)
+                if (await cool(id, event.response) && attempt === sent)
                     sent.limited = true;
             }
             else if (attempt === sent && event.response.status < 400) {
@@ -69,16 +81,12 @@ export function nativePriority(provider, settings, integrations, activate) {
             const attempt = attempts.get(event.sessionID);
             if (!attempt || attempt.model !== event.model.id || attempt.agent !== event.agent)
                 return;
-            if (!attempt.limited) {
-                if (!["provider.rate-limit", "provider.quota"].includes(event.error.type) && event.error.status !== 429)
-                    return;
-                until.set(attempt.id, Math.max(until.get(attempt.id) ?? 0, Date.now() + minimumCooldown));
-                if (!event.decision.retry)
-                    return;
-            }
-            else if (!["provider.rate-limit", "provider.quota"].includes(event.error.type) && event.error.status !== 429) {
+            if (!["provider.rate-limit", "provider.quota"].includes(event.error.type) && event.error.status !== 429)
                 return;
-            }
+            if (!attempt.limited && (!await cool(attempt.id, new Response()) || !event.decision.retry))
+                return;
+            if (attempts.get(event.sessionID) !== attempt)
+                return;
             attempts.delete(event.sessionID);
             const alternative = await serializedSelect();
             event.decision = alternative ? { retry: true, delay: 0 } : { retry: false };

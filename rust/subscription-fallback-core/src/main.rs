@@ -1,9 +1,7 @@
 #![forbid(unsafe_code)]
 
 use std::io::{self, BufRead, Write};
-use subscription_fallback_core::{
-    MINIMUM_COOLDOWN_MS, RouteRequest, codex_reset, retry_delay, route,
-};
+use subscription_fallback_core::{RouteRequest, codex_reset, retry_delay, route};
 
 const PROTOCOL: &str = "v1";
 
@@ -26,9 +24,6 @@ fn handle_request(line: &str) -> String {
         return error_response("unsupported protocol");
     }
     match fields.next() {
-        Some("ping") if fields.next().is_none() => {
-            ok_response("ping", &[&MINIMUM_COOLDOWN_MS.to_string()])
-        }
         Some("route") => route_request(fields),
         Some("retry-delay") => retry_request(fields),
         Some("codex-reset") => reset_request(fields),
