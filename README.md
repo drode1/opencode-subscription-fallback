@@ -25,7 +25,7 @@ The package exports `./gui-experimental` as `plugins/subscription-fallback/plugi
 
 The order uses OpenCode's stable `connection.id` values. Labels and email addresses remain display data, and the OpenCode page shows a label together with its ID. New saves contain IDs, so a label change leaves the selected connection in the same position. An older order written with labels is migrated when every entry has one clear match; duplicate labels remain available for manual selection. The TUI and OpenCode page use the same ID order.
 
-The adapter keeps OpenCode hook, credential and UI registration responsibilities in TypeScript. Subscription route matching and cooldown/reset policy run in the packaged Rust `subscription-fallback-sidecar` over a line-oriented stdio protocol. The adapter fails closed when that sidecar is unavailable; it does not duplicate those policy rules in JavaScript.
+The adapter keeps OpenCode hook, credential and UI registration responsibilities in TypeScript. Subscription route matching and cooldown/reset policy run in the packaged Rust `subscription-fallback-sidecar` over a line-oriented stdio protocol. One process serves all open folders and stops with the plugin. Without the sidecar the plugin does not load. If the process fails later, the request goes out with OpenCode's own account and keeps its own retry, the server log names the failure, and the next request starts a new process. The policy rules are not duplicated in JavaScript.
 
 In the shared OpenCode group, the server checks each connection against the official Go usage endpoint using its API key or OAuth token. If the quota cannot be verified, the plan stays unknown.
 
