@@ -2,6 +2,8 @@
 
 pub const MINIMUM_COOLDOWN_MS: i64 = 30 * 60 * 1_000;
 const RETRY_BUFFER_MS: f64 = 30_000.0;
+/// The largest time JavaScript keeps exactly. A later one is a broken hint, not a date.
+const MAXIMUM_TIME_MS: f64 = 9_007_199_254_740_991.0;
 
 pub struct RouteRequest<'a> {
     pub provider_id: &'a str,
@@ -78,10 +80,7 @@ fn candidate(value: Option<f64>, unit: f64, now: f64) -> Option<f64> {
 fn buffered(value: Option<f64>, now: f64) -> Option<i64> {
     let value = value?;
     let result = value.ceil() + RETRY_BUFFER_MS;
-    if !result.is_finite() || result < 0.0 || now + result > i64::MAX as f64 {
-        return None;
-    }
-    Some(result as i64)
+    (result >= 0.0 && now + result <= MAXIMUM_TIME_MS).then_some(result as i64)
 }
 
 pub fn retry_delay(
@@ -110,11 +109,8 @@ pub fn retry_delay(
 
 fn extend(until: &mut f64, value: Option<f64>, base: f64) {
     let Some(seconds) = value else { return };
-    if seconds <= 0.0 || !seconds.is_finite() {
-        return;
-    }
-    let target = base + seconds * 1_000.0;
-    if target.is_finite() && target <= i64::MAX as f64 {
+    let target = base + (seconds * 1_000.0).ceil();
+    if seconds > 0.0 && target <= MAXIMUM_TIME_MS {
         *until = until.max(target);
     }
 }
@@ -138,11 +134,7 @@ pub fn codex_reset(
     if parse(secondary_used) == Some(100.0) {
         extend(&mut until, parse(secondary_reset_at), 0.0);
     }
-    if !until.is_finite() || until > i64::MAX as f64 {
-        now.saturating_add(MINIMUM_COOLDOWN_MS)
-    } else {
-        until as i64
-    }
+    until as i64
 }
 
 #[cfg(test)]
@@ -229,6 +221,32 @@ mod tests {
             ),
             MINIMUM_COOLDOWN_MS
         );
+    }
+
+    #[test]
+    fn hints_beyond_any_date_are_ignored() {
+        let now = 1_800_000_000_000;
+        for hint in ["1e13", "1e16", "9e18", "inf", "-1e19"] {
+            let reset = codex_reset(now, Some(hint), Some(hint), None, None, None, None);
+            assert_eq!(reset, now + MINIMUM_COOLDOWN_MS, "{hint}");
+        }
+        for hint in ["1e16", "9e18", "inf", "-1e19"] {
+            let delay = retry_delay(
+                now,
+                Some(hint),
+                Some(hint),
+                Some(hint),
+                Some(hint),
+                Some(hint),
+            );
+            assert_eq!(delay, MINIMUM_COOLDOWN_MS, "{hint}");
+        }
+    }
+
+    #[test]
+    fn a_reset_is_never_earlier_than_the_provider_said() {
+        let reset = codex_reset(0, None, Some("7200.0004"), None, None, None, None);
+        assert_eq!(reset, 7_200_001);
     }
 
     #[test]
