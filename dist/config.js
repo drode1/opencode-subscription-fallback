@@ -56,7 +56,7 @@ export function saveConfigOrder(provider, order) {
             throw Error("Could not update opencode.json safely");
         const tmp = path + "." + randomUUID() + ".tmp";
         try {
-            await writeFile(tmp, after, { flag: "wx", mode: (await stat(path)).mode & 0o777 });
+            await writeFile(tmp, after, { flag: "wx", flush: true, mode: (await stat(path)).mode & 0o777 });
             if (await readFile(path, "utf8") !== before)
                 throw Error("Configuration changed concurrently");
             await rename(tmp, path);
