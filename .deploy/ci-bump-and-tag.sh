@@ -211,8 +211,6 @@ if [[ -n $current_tag_ref ]]; then
 	"$ROOT/.deploy/bump-version.sh" "$version"
 fi
 
-npm run bundle --if-present
-npm run bundle:sidecar --if-present
 mapfile -d '' -t stage_paths < <(python3 "$MANIFEST" paths "$ROOT" "$CONFIG")
 for path in "${stage_paths[@]}"; do
 	[[ -e $path ]] || die "не найден файл выпуска: ${path}"
