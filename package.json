@@ -1,6 +1,7 @@
 {
   "name": "opencode-subscription-fallback",
   "version": "1.1.1",
+  "description": "Account order and failover on limits",
   "private": true,
   "type": "module",
   "exports": {

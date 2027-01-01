@@ -1,11 +1,11 @@
-# OpenCode Subscription Fallback
+# Subscription Fallback for OpenCode
 
 <p align="center">
   <a href="README.md">English</a> |
   <a href="README_RU.md">Русский</a>
 </p>
 
-> **Disclaimer.** This is an independent plugin. It is not affiliated with, endorsed by or maintained by the OpenCode project or Anomaly.
+> **Disclaimer.** This is an independent plugin. It is not affiliated with, endorsed by or maintained by the OpenCode project, Anomaly or OpenAI.
 
 A plugin for OpenCode 2.x that switches between your subscriptions of one provider. For Codex and Go the server picks an account for each request. For other integrations it switches the active connection before the main model request, after you save an order. The model and its variant stay the same.
 
